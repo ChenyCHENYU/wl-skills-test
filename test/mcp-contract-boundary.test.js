@@ -77,6 +77,24 @@ test("malformed structured receipts are tool errors and retain the runId needed 
   assert.match(response.content[0].text, /查询回执/);
 });
 
+test("旧版纯文本宿主可取回相同 JSON，首条回执与默认模式一致", () => {
+  const previous = process.env.WL_TEST_MCP_TEXT_JSON;
+  const response = () => toolResult({error:"示例错误", errorCode:"TEST_ONLY"}, {tool:"wls_test_run_api"});
+  try {
+    delete process.env.WL_TEST_MCP_TEXT_JSON;
+    const current = response();
+    process.env.WL_TEST_MCP_TEXT_JSON = "1";
+    const legacy = response();
+    assert.equal(current.content.length, 1);
+    assert.equal(legacy.content.length, 2);
+    assert.deepEqual(legacy.content[0], current.content[0]);
+    assert.deepEqual(JSON.parse(legacy.content[1].text), current.structuredContent);
+  } finally {
+    if (previous === undefined) delete process.env.WL_TEST_MCP_TEXT_JSON;
+    else process.env.WL_TEST_MCP_TEXT_JSON = previous;
+  }
+});
+
 for (const mode of ["embedded", "stdio"]) {
   test(`${mode}: declared case output writes, unknown and mistyped controls cause zero writes`, async t => {
     const root = fixture(t), server = client(t, mode, root);
@@ -90,7 +108,7 @@ for (const mode of ["embedded", "stdio"]) {
     const response = await server.call("wls_test_case_generate", args);
     assert.equal(response.result.isError, undefined); assert.equal(response.result.structuredContent.writtenTo, output);
     assert.ok(JSON.parse(fs.readFileSync(output, "utf8")).cases.length);
-    assert.deepEqual(JSON.parse(response.result.content[1].text), response.result.structuredContent);
+    assert.equal(response.result.content.length, 1); assert.match(response.result.content[0].text, /已保存到/);
   });
 
   test(`${mode}: handler failure and thrown domain errors are tool errors with structured content`, async t => {
@@ -111,8 +129,8 @@ for (const mode of ["embedded", "stdio"]) {
   });
 
   test(`${mode}: fix uses reviewed hashes and rejects stale plans before writing`, async t => {
-    const root = fixture(t), server = client(t, mode, root), target = path.join(root, "test.js");
-    const original = "await page.waitForTimeout(1000);\n"; fs.writeFileSync(target, original);
+    const root = fixture(t), server = client(t, mode, root), target = path.join(root, "order.spec.js");
+    const original = 'import {test,expect} from "@playwright/test"; test("order", async ({page}) => { await page.waitForTimeout(1000); await expect(page.locator("main")).toBeVisible(); });\n'; fs.writeFileSync(target, original);
     const args = { root, target: path.basename(target) };
     assertInvalid(await server.call("wls_test_fix", { ...args, confirm: true }));
     const previewResult = (await server.call("wls_test_fix", args)).result;
@@ -122,7 +140,7 @@ for (const mode of ["embedded", "stdio"]) {
     const wrong = (await server.call("wls_test_fix", { ...args, confirm: true, planHash: "0".repeat(64) })).result;
     assert.equal(wrong.isError, true); assert.equal(wrong.structuredContent.written, 0);
     assert.equal(fs.readFileSync(target, "utf8"), original);
-    const changed = "await page.waitForTimeout(9000);\n"; fs.writeFileSync(target, changed);
+    const changed = original.replace("1000", "9000"); fs.writeFileSync(target, changed);
     const stale = (await server.call("wls_test_fix", { ...args, confirm: true, planHash: preview.planHash })).result;
     assert.equal(stale.isError, true); assert.equal(stale.structuredContent.errorCode, "plan-hash-mismatch");
     assert.equal(fs.readFileSync(target, "utf8"), changed);
@@ -130,6 +148,8 @@ for (const mode of ["embedded", "stdio"]) {
     const applied = (await server.call("wls_test_fix", { ...args, confirm: true, planHash: fresh.planHash })).result;
     assert.equal(applied.isError, undefined); assert.equal(applied.structuredContent.fixed, 1);
     assert.equal(applied.structuredContent.validationStatus, "unverified");
+    assert.equal(applied.structuredContent.staticCheck.pass, true);
+    assert.doesNotMatch(fs.readFileSync(target, "utf8"), /waitForTimeout/);
   });
 
   test(`${mode}: failed checks retain the actual same-runId execution receipt`, async t => {
@@ -147,15 +167,19 @@ for (const mode of ["embedded", "stdio"]) {
     assert.match(result.content[0].text, /^\[WL MCP\] 本次工具=wls_test_audit；调用=失败/);
     assert.ok(result.content[0].text.includes(`runId=${runId}`));
     assert.match(result.content[0].text, /验证=failed/);
+    assert.match(result.content[0].text, /静态审计已完成，检查未通过。先看 T\d+ · sample\.spec\.js/);
+    assert.match(result.content[0].text, /T3 需要核对真实断言/);
     assert.doesNotMatch(result.content[0].text, /回执不可用/);
-    assert.deepEqual(JSON.parse(result.content[1].text), result.structuredContent);
+    assert.equal(result.content.length, 1);
     assert.equal(result.isError, true); assert.equal(result.structuredContent.runId, runId);
     assert.equal(result.structuredContent.provenance.runId, runId);
     assert.equal(result.structuredContent.execution.validationStatus, "failed");
     assert.equal(fs.existsSync(path.resolve(root, result.structuredContent.execution.recordPath)), true);
     const receipt = JSON.parse(fs.readFileSync(path.resolve(root, result.structuredContent.execution.recordPath), "utf8"));
     assert.deepEqual(receipt.invocation, { channel: "mcp", tool: "wls_test_audit" });
-    const status = (await server.call("wls_test_task", { action: "status", root, runId })).result.structuredContent;
+    const statusResult = (await server.call("wls_test_task", { action: "status", root, runId })).result;
+    assert.match(statusResult.content[0].text, /已读取任务记录，仍有检查未通过/);
+    const status = statusResult.structuredContent;
     assert.equal(status.notice.runId, runId);
     assert.equal(status.records.some(item => item.eventId === receipt.eventId), true);
     const missing = (await server.call("wls_test_run_api", { root, runId, profile: "test", contractPath: path.join(root, "missing.json") })).result;

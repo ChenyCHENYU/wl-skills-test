@@ -174,7 +174,8 @@ test("v21: setup 对 Java + api.md 项目：形态识别/文档源/配置骨架/
     assert.equal(r.status, 0, `stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes("Java（Maven"), r.stdout);
     assert.ok(r.stdout.includes("接口文档"), "应识别 api.md 来源");
-    assert.ok(r.stdout.includes("已安装"));
+    assert.match(r.stdout, /尚未检测到本包安装清单/, "其他包留下的 standards 目录不能证明 Test 已接入");
+    assert.ok(!r.stdout.includes("已安装"));
     assert.ok(existsSync(join(TMP, "wl-test.config.json")));
     const cfg = JSON.parse(readFileSync(join(TMP, "wl-test.config.json"), "utf-8"));
     assert.equal(cfg.auth.usernameEnv, "WL_USER");

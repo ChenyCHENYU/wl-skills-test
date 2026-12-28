@@ -1,3 +1,4 @@
 compatibility-check.cjs
 pack-integrity-check.cjs
 shared-development-manifest.json
+test-pack-check.mjs

@@ -143,18 +143,24 @@ test("v16: run-api 无 token 时自动登录，token 过期(401)自动重登重�
 // ── 诊断指引 ──
 test("v16: 失败步骤附带诊断指引（hint），报告含诊断列", async () => {
   let saveSeq = 0;
+  const saved = new Map();
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const json = body ? JSON.parse(body) : {};
       if (req.method === "POST" && req.url === "/o/queryPage") {
-        return res.end(JSON.stringify({ code: 2000, data: { records: [], total: 0 } }));
+        return res.end(JSON.stringify({ code: 2000, data: { records: [...saved.values()], total: saved.size } }));
       }
       // 后端无必填校验 → 负例失败 → 应附"校验缺口"指引
       if (req.method === "POST" && req.url === "/o/save") {
-        saveSeq++;
-        return res.end(JSON.stringify({ code: 2000, data: `IDX_${saveSeq}` }));
+        const id = `IDX_${++saveSeq}`;
+        saved.set(id, { ...json, id });
+        return res.end(JSON.stringify({ code: 2000, data: id }));
+      }
+      if (req.method === "DELETE" && req.url.startsWith("/o/deleteById/")) {
+        const removed = saved.delete(req.url.split("/").at(-1));
+        return res.end(JSON.stringify({ code: removed ? 2000 : 404 }));
       }
       res.writeHead(404);
       res.end("{}");
@@ -170,7 +176,7 @@ test("v16: 失败步骤附带诊断指引（hint），报告含诊断列", async
       kind: "wl-api-contract",
       schemaVersion: 1,
       resource: { contractId: "hint-test", module: "o", entity: "O" },
-      operations: { page: { method: "POST", externalPath: "/o/queryPage" }, create: { method: "POST", externalPath: "/o/save" } },
+      operations: { page: { method: "POST", externalPath: "/o/queryPage" }, create: { method: "POST", externalPath: "/o/save" }, remove: { method: "DELETE", externalPath: "/o/deleteById/{id}" } },
       models: { createRequest: [{ name: "orderNo", required: true, type: "string" }] },
       transport: { successCode: 2000 },
     }),

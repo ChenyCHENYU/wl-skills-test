@@ -10,6 +10,7 @@ import {
   parsePlaywrightResults,
   renderE2eReport,
   renderPerfReport,
+  completePlaywright,
   appendHistory,
   readHistory,
   renderTrend,
@@ -17,6 +18,19 @@ import {
 } from "../lib/report-dimensions.js";
 
 const TMP = join(process.cwd(), ".tmp-report-dim");
+
+test("Playwright 汇总不能覆盖执行器报错、失败重试或明细缺失", () => {
+  const testCase = {status:"expected", results:[{status:"passed"}]};
+  const data = {stats:{expected:1, unexpected:0, skipped:0, flaky:0}, suites:[{specs:[{tests:[testCase]}]}]};
+  const passed = report => completePlaywright(parsePlaywrightResults(report));
+  assert.equal(passed(data), true);
+  assert.equal(passed({...data, errors:[{message:"teardown failed"}]}), false);
+  assert.equal(passed({...data, stats:{...data.stats, expected:2}}), false);
+  testCase.results.unshift({status:"failed"});
+  assert.equal(passed(data), false);
+  assert.equal(passed({summary:{total:1, passed:1, failed:0, pass:false}}),false);
+  assert.doesNotMatch(renderPerfReport({samples:1,p99:20,decision:"通过"},"plan.jmx"),/✅|结论 \| 通过/);
+});
 
 test("audit 报告渲染：结论/规则分布/明细", () => {
   const result = {
@@ -61,7 +75,7 @@ test("parsePlaywrightResults: 原生 results.json（嵌套 suites + 失败提取
   assert.equal(parsed.format, "playwright-native");
   assert.equal(parsed.passed, 30);
   assert.equal(parsed.failed, 2);
-  assert.equal(parsed.total, 33);
+  assert.equal(parsed.total, 34, "重试后通过的 flaky 用例也计入总数");
   assert.equal(parsed.failures.length, 1);
   assert.ok(parsed.failures[0].title.includes("ROUND1 › PLBD001 › 验证页面渲染"));
   assert.ok(parsed.failures[0].error.includes("TimeoutError"));

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createInstallPlan, createCleanPlan, applyInstallPlan, STATE_PATH } from "../lib/cli/install-state.js";
 import { PKG, PKG_ROOT } from "../lib/cli/context.js";
-import { inspectInstallation } from "../lib/host-diagnostics.js";
+import { inspectHost, inspectHostReport, inspectInstallation } from "../lib/host-diagnostics.js";
 import jsonc from "../lib/shared-jsonc.cjs";
 
 const OWNER = "wl-skills-test", filesDir = path.join(PKG_ROOT, "files");
@@ -23,6 +23,48 @@ function fixture(t) {
   const install = options => { const next = plan(options); assert.deepEqual(next.conflicts, []); applyInstallPlan(next); return next; };
   return { root, put, plan, install, read: rel => fs.readFileSync(path.join(root, rel), "utf8"), state: () => JSON.parse(fs.readFileSync(path.join(root, STATE_PATH), "utf8")) };
 }
+
+test("Gemini uses the shared gateway and its own MCP node without requiring GEMINI.md", t => {
+  const f = fixture(t);
+  f.put(".gemini/settings.json", '{\n  // user setting\n  "mcpServers": { "user": {"command":"custom"} }\n}\n');
+  f.install({ hosts: "gemini-cli" });
+  assert.deepEqual(f.state().hosts, ["gemini"]);
+  assert.equal(f.state().mcp, true);
+  assert.deepEqual(Object.keys(f.state().managedMcp.records), [".gemini/settings.json"]);
+  const settings = f.read(".gemini/settings.json");
+  assert.match(settings, /user setting/);
+  assert.equal(jsonc.getJsoncValue(settings, ["mcpServers", OWNER, "env", "WL_PROJECT_ROOT"]), f.root);
+  assert.ok(fs.existsSync(path.join(f.root, ".agents/skills/wl-skills-test/SKILL.md")));
+  for (const name of ["GEMINI.md", ".gemini/skills"]) assert.ok(!fs.existsSync(path.join(f.root, name)));
+  const report = inspectHostReport(f.root, "gemini");
+  assert.equal(report.entryReadiness, "ready");
+  assert.equal(report.hostDiscovery, "unverified");
+  assert.equal(inspectHost(f.root, "gemini", report).readiness, "discoverable-files-present");
+  applyInstallPlan(createCleanPlan(f.root));
+  const cleaned = f.read(".gemini/settings.json");
+  assert.equal(jsonc.getJsoncValue(cleaned, ["mcpServers", OWNER]), undefined);
+  assert.equal(jsonc.getJsoncValue(cleaned, ["mcpServers", "user", "command"]), "custom");
+  assert.match(cleaned, /user setting/);
+});
+
+test("install, diagnosis and repeated updates recover the same project MCP selection", t => {
+  for (const choice of [{ mcpHosts: ["codex"] }, { mcpHosts: [] }, { mcp: false }]) {
+    const f = fixture(t);
+    const wlSkills = { hosts: ["codex", "gemini"], ...choice, kit: { profile: "robot-admin" } };
+    f.put("package.json", JSON.stringify({ private: true, wlSkills }));
+    f.install();
+    assert.deepEqual(JSON.parse(f.read("package.json")).wlSkills.kit, wlSkills.kit);
+    const expected = choice.mcpHosts?.length ? [".codex/config.toml"] : [];
+    assert.deepEqual(Object.keys(f.state().managedMcp.records), expected);
+    assert.equal(inspectInstallation(f.root).integrity, "verified");
+    f.put("package.json", JSON.stringify({ private: true }));
+    f.install();
+    f.install();
+    assert.deepEqual(Object.keys(f.state().managedMcp.records), expected);
+    assert.ok(!fs.existsSync(path.join(f.root, ".gemini/settings.json")));
+    assert.equal(inspectInstallation(f.root).integrity, "verified");
+  }
+});
 
 test("selected native MCP hosts use one source scan and separate ownership", t => {
   const f = fixture(t), original = fs.readdirSync; let scans = 0;

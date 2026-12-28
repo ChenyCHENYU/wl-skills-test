@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { consumeContract, generateTestCaseMatrix } from "../../lib/contract-consumer.js";
 import { generateSmokeSuite, calculateDI, exportCasesMarkdown } from "../../lib/test-codegen.js";
 import { generateFineGrainedCases } from "../../lib/case-fine-gen.js";
-import { audit, autoFix, checkSteppingThreadGroup } from "../../lib/test-audit.js";
+import { audit, prepareFix, checkSteppingThreadGroup } from "../../lib/test-audit.js";
 import { runApiTests, generateSmokeReport } from "../../lib/api-executor.js";
 import { runPlaywright, runJmeter } from "../../lib/executors.js";
 import { generateE2eScaffold } from "../../lib/e2e-generator.js";
@@ -24,9 +24,10 @@ import { inspectInstallation } from "../../lib/host-diagnostics.js";
 import integrationSupport from "../../lib/project-integration.cjs";
 import saxes from "../../lib/vendor/saxes/saxes.js";
 import { planTask, taskStatus, hostDiagnostic } from "../../lib/cli/commands/tasks.js";
-import { compactApiResult, compactAuditResult, compactReportResult } from "../../lib/shared/compact.js";
+import { compactTask, compactApiResult, compactAuditResult, compactReportResult } from "../../lib/shared/compact.js";
+import { recordGeneration, assertDistinctOutputs } from "../../lib/generation-evidence.js";
 import { computePlanHash } from "../../lib/plan-hash.js";
-import { confirmAndWrite } from "../../lib/write-guard.js";
+import { applyFix } from "../../lib/fix-execution.js";
 import { collectFixTargets } from "../../lib/fix-targets.js";
 import { describeSitTemplates, generateSitDelivery } from '../../lib/sit-delivery.js';
 import { checkSitFile } from '../../lib/sit-execution.js';
@@ -36,14 +37,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(__dirname, "..", "..");
 
 // ── wls_test_standards ─────────────────────────
-export function handleStandards(args) {
+export function handleStandards(args, network) {
+  const root = network?.root || args.root || process.cwd();
   const id = args.id;
   if (id) {
-    const file = findStandardFile(id);
+    const file = findStandardFile(id, root);
     if (!file) return { error: `规范 ${id} 不存在` };
     return { id, content: readFileSync(file, "utf-8") };
   }
-  return { standards: listStandards() };
+  return { standards: listStandards(root) };
 }
 
 // ── wls_test_contract_read ─────────────────────
@@ -61,9 +63,21 @@ export function handleContractRead(args, network) {
 
 // ── wls_test_case_generate ─────────────────────
 export function handleCaseGenerate(args, network) {
+  if (!args.output || !args.contractPath) return buildCases(args, network);
+  const root = network?.root || args.root || process.cwd();
+  const source = network?.pathWithinProject(args.contractPath) ?? resolve(root, args.contractPath);
+  const output = network?.pathWithinProject(args.output, { output: true }) ?? resolve(root, args.output);
+  assertDistinctOutputs([source], [output]);
+  return recordGeneration('cases', { ...args, root }, [source], guard => {
+    const value = buildCases(args, network, guard);
+    return { value, files: [output], count: value.caseCount };
+  });
+}
+
+function buildCases(args, network, guard) {
   const contractPath = args.contractPath && (network ? network.pathWithinProject(args.contractPath) : args.contractPath);
   if (contractPath && existsSync(contractPath)) {
-    const result = consumeContract(contractPath, { validateInputPath: network?.pathWithinProject });
+    const result = consumeContract(contractPath, { validateInputPath: network?.pathWithinProject, _readFiles: guard?._readFiles });
     const cases = generateTestCaseMatrix(result.summary);
     const apiTests = cases.filter((c) => c.type === "api").length;
     const permTests = cases.filter((c) => c.type === "permission").length;
@@ -94,6 +108,7 @@ export function handleCaseGenerate(args, network) {
     // token 经济学（v0.24.0 收尾）：默认紧凑——全量用例数组是 MCP 里最后一处 token 大头；
     // detail:"full" 才回全量，output 可落文件供离线消费
     if (args.output) {
+      guard?.checkOutputFile(args.output);
       (network?.writeOutputFile || writeTextFile)(args.output, JSON.stringify({ entity: payload.summary.entity, cases: payload.cases, fineCases: payload.fineCases ?? [] }, null, 2));
       payload.writtenTo = args.output;
     }
@@ -102,6 +117,7 @@ export function handleCaseGenerate(args, network) {
       payload.hint = "计数与分布供决策；全量用例 detail:'full' 或读 writtenTo 文件";
       delete payload.cases;
       delete payload.fineCases;
+      delete payload.fineGrainedCases;
     }
     return payload;
   }
@@ -116,10 +132,14 @@ export function handleSmokeSelect(args, network) {
   const casePath = args.casePath && (network?.pathWithinProject(args.casePath) ?? args.casePath);
   if (casePath && existsSync(casePath)) {
     // 坏 JSON 返回明确错误，而非抛异常被上层误标为 -32603 内部错误
-    const { data: cases, error } = readJsonFile(casePath);
+    const { data, error } = readJsonFile(casePath);
     if (error) return { error: `用例文件读取失败: ${error}` };
-    if (!Array.isArray(cases)) return { error: "用例文件必须是 JSON 数组" };
-    return generateSmokeSuite(cases, { complexity });
+    const cases = Array.isArray(data) ? data : data?.cases;
+    if (!Array.isArray(cases) || cases.some(row => !row || typeof row.name !== "string")) return { error: "需要用例数组或生成的 cases.json，每条用例需有名称。" };
+    const select = () => ({ ...generateSmokeSuite(cases, { complexity }), checkedFiles: [casePath] });
+    return args.runId || process.env.WL_TASK_RUN_ID
+      ? observeSync('smoke-select', { ...args, root: network?.root || args.root }, [casePath], select)
+      : generateSmokeSuite(cases, { complexity });
   }
   return {
     error: "需要 casePath 参数（全量用例 JSON 文件）",
@@ -267,27 +287,19 @@ export function handleJmeterValidate(args, network) {
 }
 
 // ── 辅助函数 ──────────────────────────────────
-function findStandardFile(id) {
-  const dir = join(PKG_ROOT, "files", ".github", "standards");
-  if (!existsSync(dir)) return null;
-  const files = readdirSync(dir).filter((f) => f.startsWith(id) && f.endsWith(".md"));
-  return files.length > 0 ? join(dir, files[0]) : null;
+const standardNames = () => readdirSync(join(PKG_ROOT, "files", ".github", "standards")).filter(f => f.endsWith(".md"));
+function standardPath(root, file) {
+  return integrationSupport.resolveResourcePath(root, ".github/standards/" + file, PKG_ROOT);
 }
-
-function listStandards() {
-  const dir = join(PKG_ROOT, "files", ".github", "standards");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((f) => f.endsWith(".md") && f !== "index.md")
-    .map((f) => {
-      const content = readFileSync(join(dir, f), "utf-8");
-      const titleMatch = content.match(/^#\s+(.+)$/m);
-      return {
-        id: f.split("-")[0],
-        file: f,
-        title: titleMatch ? titleMatch[1] : f,
-      };
-    });
+function findStandardFile(id, root) {
+  const file = standardNames().find(f => f === id || f.split("-")[0] === id);
+  return file && standardPath(root, file);
+}
+function listStandards(root, includeIndex = false) {
+  return standardNames().filter(file => includeIndex || file !== "index.md").map(file => {
+    const content = readFileSync(standardPath(root, file), "utf-8");
+    return { id: file.split("-")[0], file, title: content.match(/^#\s+(.+)$/m)?.[1] || file };
+  });
 }
 
 function checkCommand(cmd) {
@@ -314,18 +326,10 @@ export function handleFix(args, network) {
   let collected;
   try { collected = collectFixTargets(target, { projectRoot: network?.requireProjectRoot(args.root) ?? args.root ?? process.cwd() }); }
   catch (error) { return { error: error.message, errorCode: error.code || "FIX_TARGET_ERROR", validationStatus: "unverified" }; }
-  const { files, skippedEntries } = collected;
+  const { files, pendingWrites, details, skippedEntries } = prepareFix(collected);
   const coverageStatus = !files.length ? "unverified" : skippedEntries.length ? "partial" : "complete";
-  if (!files.length) return { error: "没有可安全修复的 JS/TS 样本", validationStatus: "unverified", skippedEntries, fixed: 0, total: 0 };
-  const pendingWrites = [];
-  const details = [];
-  for (const file of files) {
-    const result = autoFix(file);
-    if (result.changed) {
-      pendingWrites.push({ target: file, content: result.content, beforeHash: result.sourceHash });
-      details.push({ file, fixes: result.fixes });
-    }
-  }
+  if (!files.length) return { error: "没有可核实的 Playwright 用例，请选择直接导入 test 的 *.spec 或 *.test 文件",
+    validationStatus: "unverified", skippedEntries, coverageStatus, fixed: 0, total: 0, written: 0 };
   const planHash = computePlanHash(pendingWrites);
   if (!confirmed) return {
     dryRun: true, planHash, fileCount: pendingWrites.length,
@@ -338,14 +342,8 @@ export function handleFix(args, network) {
     errorCode: "plan-hash-mismatch", written: 0, currentPlanHash: planHash, coverageStatus, skippedEntries,
     validationStatus: "unverified",
   };
-  if (pendingWrites.length > 0) {
-    const writeResult = confirmAndWrite(pendingWrites, args.planHash);
-    if (!writeResult.success) {
-      return { error: writeResult.reason || "写入失败已回滚", errorCode: "fix-write-failed", written: 0, errors: writeResult.errors, rollbackErrors: writeResult.rollbackErrors };
-    }
-  }
-  return { fixed: pendingWrites.length, total: files.length, details, coverageStatus, skippedEntries,
-    validationStatus: "unverified", hint: "自动修复不等于规则全部通过，请执行 audit 复验" };
+  return { ...applyFix({ ...args, root: network?.root || args.root },
+    { files, pendingWrites, skippedEntries }, args.planHash), details, coverageStatus, skippedEntries };
 }
 
 // ── wls_test_run_api ───────────────────────────
@@ -353,16 +351,17 @@ export async function handleRunApi(args, network = createMcpNetworkContext()) {
   if (args.root && (!existsSync(resolve(network.root, args.root)) || realpathSync(resolve(network.root, args.root)) !== network.root)) {
     return { error: "root 必须与 MCP 启动项目一致", errorCode: "MCP_PROJECT_SCOPE" };
   }
-  const profile = network.resolveProfile(args.profile, { writes: true });
   const contractPath = network.pathWithinProject(args.contractPath);
   const dictFile = args.dictFile && network.pathWithinProject(args.dictFile);
   const output = args.output && network.checkOutputFile(args.output);
   const reportsDir = network.pathWithinProject(args.reportsDir || "test-reports", { output: true });
-  const result = await observe("run-api", { ...args, root: network.root, reportsDir }, [contractPath, dictFile], async () => {
+  const result = await observe("run-api", { ...args, root: network.root, reportsDir }, [contractPath, dictFile], async ({ readOnly }) => {
+    const profile = network.resolveProfile(args.profile, { writes: !readOnly, queryOnly: readOnly });
     if (!existsSync(contractPath)) return { error: "contractPath 不存在或未提供", errorCode: "CONTRACT_NOT_FOUND" };
     try {
       network.assertProfileFresh();
       const executed = await runApiTests({
+        readOnly,
         contractPath,
         baseUrl: profile.baseUrl,
         token: profile.token,
@@ -404,7 +403,7 @@ export async function handleRunPlaywright(args, network) {
   const requestedDir = args.testDir || "./tests";
   const testDir = network?.pathWithinProject(requestedDir) ?? requestedDir;
   const options = network ? { ...args, root: network.requireProjectRoot(args.root), reportsDir: network.pathWithinProject(args.reportsDir || "test-reports", { output: true }) } : args;
-  return observe("run-playwright", options, [testDir], () => runPlaywright({ testDir, cwd: network?.root }), network);
+  return observe("run-playwright", options, [testDir], evidence => runPlaywright({ ...evidence, testDir, cwd: network?.root }), network);
 }
 
 // ── wls_test_run_jmeter ────────────────────────
@@ -423,28 +422,33 @@ export function handleE2eGenerate(args, network) {
     return { error: "需要 contractPath 参数（page-spec.json 或契约文件）" };
   }
   const outputDir = args.outputDir || "./e2e";
-  const result = generateE2eScaffold(contractPath, {
-    outputDir: network?.pathWithinProject(outputDir, { output: true }) ?? outputDir,
-    baseUrl: args.baseUrl,
-    routes: args.routes && (network?.pathWithinProject(args.routes) ?? args.routes),
-    validateInputPath: network?.pathWithinProject,
-    checkOutputFile: network?.checkOutputFile,
-    writeOutputFile: network?.writeOutputFile,
-    ui: args.ui,
-    workstation: args.workstation === true,
+  const root = network?.root || args.root || process.cwd();
+  return recordGeneration('e2e', { ...args, root }, [contractPath, args.routes], guard => {
+    const result = generateE2eScaffold(contractPath, {
+      outputDir: network?.pathWithinProject(outputDir, { output: true }) ?? outputDir,
+      baseUrl: args.baseUrl,
+      routes: args.routes && (network?.pathWithinProject(args.routes) ?? args.routes),
+      validateInputPath: network?.pathWithinProject,
+      _readFiles: guard._readFiles,
+      checkOutputFile: file => { network?.checkOutputFile(file); guard.checkOutputFile(file); },
+      writeOutputFile: network?.writeOutputFile,
+      ui: args.ui,
+      workstation: args.workstation === true,
+    });
+    const value = {
+      outputDir,
+      pageName: result.pageName,
+      files: result.files,
+      warnings: result.warnings || [],
+      next: [
+        "cd e2e && npm i -D @playwright/test && npx playwright install chromium",
+        "设置 E2E_BASE_URL / E2E_API_BASE / E2E_API_PREFIX",
+        "npx playwright test --project=round1-readonly",
+        "写入套件需 E2E_ENABLE_WRITE=1 E2E_WRITE_CONFIRM=<确认串>",
+      ],
+    };
+    return { value, files: result.files.map(file => resolve(root, outputDir, file)) };
   });
-  return {
-    outputDir,
-    pageName: result.pageName,
-    files: result.files,
-    warnings: result.warnings || [],
-    next: [
-      "cd e2e && npm i -D @playwright/test && npx playwright install chromium",
-      "设置 E2E_BASE_URL / E2E_API_BASE / E2E_API_PREFIX",
-      "npx playwright test --project=round1-readonly",
-      "写入套件需 E2E_ENABLE_WRITE=1 E2E_WRITE_CONFIRM=<确认串>",
-    ],
-  };
 }
 
 // ── wls_test_report_generate ───────────────────
@@ -479,29 +483,16 @@ export function handleReportGenerate(args, network) {
 }
 
 // ── MCP resources（standards 只读资源）──────────
-export function listStandardResources() {
-  const dir = join(PKG_ROOT, "files", ".github", "standards");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
-    .map((f) => {
-      const content = readFileSync(join(dir, f), "utf-8");
-      const titleMatch = content.match(/^#\s+(.+)$/m);
-      return {
-        uri: `wl-test://standards/${f}`,
-        name: titleMatch ? titleMatch[1] : f,
-        mimeType: "text/markdown",
-      };
-    });
+export function listStandardResources(root = process.cwd()) {
+  return listStandards(root, true).map(({ file, title }) => ({
+    uri: `wl-test://standards/${file}`, name: title, mimeType: "text/markdown",
+  }));
 }
 
-export function readStandardResource(uri) {
-  if (typeof uri !== "string") return null;
-  const m = uri.match(/^wl-test:\/\/standards\/([^/?#]+\.md)$/);
-  if (!m) return null;
-  const file = join(PKG_ROOT, "files", ".github", "standards", m[1]);
-  if (!existsSync(file)) return null;
-  return readFileSync(file, "utf-8");
+export function readStandardResource(uri, root = process.cwd()) {
+  const filename = typeof uri === 'string' && uri.match(/^wl-test:\/\/standards\/([^/?#]+\.md)$/)?.[1];
+  if (!standardNames().includes(filename)) return null;
+  return readFileSync(standardPath(root, filename), "utf-8");
 }
 
 /** Only registered tools are callable; inherited Object methods are not tools. */
@@ -547,27 +538,43 @@ export async function handleGate(args, network) {
     roundResults: args.roundResults,
     perfCurrent: args.perfCurrent,
     perfBaseline: args.perfBaseline,
-    perfThreshold: args.perfThreshold !== undefined ? parseFloat(args.perfThreshold) || 15 : 15,
+    perfThreshold: args.perfThreshold,
   }), network);
 }
 
 export function handleTask(args, network) {
   try {
+    if ((args.mode !== undefined && args.action !== undefined && args.mode !== args.action)
+        || (args.input !== undefined && args.task !== undefined && args.input !== args.task)) {
+      return { error: "任务参数冲突。请使用 mode 和 input，或只使用原来的 action 和 task。", errorCode: "CONFLICTING_TASK_INPUT" };
+    }
     if (network) args = { ...args, root: network.requireProjectRoot(args.root), files: args.files?.map(file => network.pathWithinProject(file)) };
-    const action = args.action || "task";
-    if (action === "status") return taskStatus(args);
+    const action = args.mode ?? args.action ?? "task";
+    const project = result => args.detail === 'full' || !network ? result : compactTask(result);
+    if (action === "status") return project(taskStatus(args));
     if (action === "doctor-host") return hostDiagnostic(args);
     if (!["task", "route", "explain"].includes(action)) return { error: "Unknown task action" };
-    return planTask({ task: args.task, root: args.root || process.cwd(), runId: args.runId, skill: args.skill, context: { files: args.files || [], domain: args.domain } }, action === "task", network?.requireProjectRoot);
+    return project(planTask({ task: args.input ?? args.task, root: args.root || process.cwd(), runId: args.runId, skill: args.skill, context: { files: args.files || [], domain: args.domain } }, action === "task", network?.requireProjectRoot));
   } catch (error) { return { error: error.message, ...(error.code ? { errorCode: error.code } : {}) }; }
 }
 
 export const HANDLERS = {
-  wls_test_sit_templates: () => describeSitTemplates(),
+  wls_test_sit_templates: (args = {}) => {
+    const full = describeSitTemplates();
+    if (args.detail === 'full') return full;
+    const { templates, inputSchema, ...info } = full;
+    return { ...info, templates: templates.map(({ id, file, kind, sha256, sheets }) =>
+      ({ id, file, kind, sha256, sheets: sheets.map(sheet => sheet.name) })),
+      required: inputSchema.required, hint: '传 detail=full 查看完整输入格式、工作表和版式信息。' };
+  },
   wls_test_sit_generate: (args, network) => {
     const inputFile = network ? network.pathWithinProject(args.inputFile) : args.inputFile;
     const outputDir = network ? network.pathWithinProject(args.outputDir, { output: true }) : args.outputDir;
-    return generateSitDelivery(JSON.parse(readFileSync(inputFile, 'utf8')), { outputDir, evidenceRoot: dirname(resolve(inputFile)) });
+    return recordGeneration('sit', { ...args, root: network?.root || args.root }, [inputFile], guard => {
+      guard.checkOutputFile(outputDir);
+      const value = generateSitDelivery(JSON.parse(readFileSync(inputFile, 'utf8')), { outputDir, evidenceRoot: dirname(resolve(inputFile)) });
+      return { value, files: [...value.files.map(row => row.file), value.manifest].map(file => join(outputDir, file)) };
+    });
   },
   wls_test_sit_verify: (args, network) => checkSitFile(network ? { ...args,
     inputFile: network.pathWithinProject(args.inputFile), root: network.requireProjectRoot(args.root),

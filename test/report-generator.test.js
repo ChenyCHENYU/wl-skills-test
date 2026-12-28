@@ -11,11 +11,11 @@ import { appendHistory } from "../lib/report-dimensions.js";
 const TMP = join(process.cwd(), ".tmp-report");
 
 const API_JSON = {
-  summary: { entity: "SaleOrder", total: 10, passed: 10, failed: 0, errors: 0, skipped: 2, passRate: 100, decision: "通过（可转测）", cleanup: { created: 2, cleaned: 2 } },
-  results: [],
+  summary: { entity: "SaleOrder", total: 12, passed: 10, failed: 0, errors: 0, skipped: 2, passRate: 100, decision: "通过（可转测）", cleanup: { created: 2, cleaned: 2, verified: true } },
+  results: Array.from({ length: 12 }, (_, i) => ({ status: i < 10 ? "pass" : "skip" })),
 };
 
-const PW_JSON = { summary: { passed: 20, failed: 0, skipped: 1, flaky: 0, total: 21, passRate: 95 } };
+const PW_JSON = { summary: { passed: 20, failed: 0, skipped: 0, flaky: 0, total: 20, passRate: 100 } };
 
 const JM_JSON = { summary: { samples: 1000, passed: 995, failed: 5, errorRate: 0.5, p50: 120, p95: 300, p99: 450, sla: "达标", decision: "通过" } };
 

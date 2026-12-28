@@ -89,6 +89,16 @@ test("DI gate: lib/MCP/original CLI/CI use actual rounds and preserve nonzero on
 
 test("DI report consumer cannot turn statistics or missing samples into a successful business report", t => {
   const f = fixture(t);
+  const report = (...args) => {
+    const cli = f.cli(["report", "--defects", f.defects, "--reports-dir", f.reports, "--allow-legacy", ...args]);
+    assert.notEqual(cli.status, 0, "缺少同一次任务回执，不能声称任务已通过");
+    return fs.readFileSync(path.join(f.reports,"测试报告.md"),"utf8");
+  };
+  fs.writeFileSync(f.defects, JSON.stringify({defects:[], caseCount:2, roundResults:[f.summary]}));
+  assert.match(report(), /执行 2，失败 0/);
+  assert.match(report("--cases","2bad"), /不使用默认分母/);
+  fs.writeFileSync(f.defects, "[]");
+  assert.match(report(), /不使用默认分母/);
   const noSamples = generateReport({ defects: f.defects, cases: 2 });
   assert.equal(noSamples.domainPass, false); assert.equal(noSamples.pass, false);
   const statisticalAndExecuted = generateReport({ defects: { defects: [], caseCount: 2, roundResults: [f.summary] }, cases: 2 });
@@ -102,12 +112,14 @@ test("confirmed fix skips external file/directory links and loops, rejects expli
   const f = fixture(t); const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wl-di-fix-outside-")));
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
   const target = path.join(f.root, "selected"); fs.mkdirSync(target);
-  const content = 'await page.waitForTimeout(5000);\n'; fs.writeFileSync(path.join(outside, "external.js"), content);
-  fs.writeFileSync(path.join(target, "local.js"), content);
+  const content = 'import {test,expect} from "@playwright/test"; test("order", async ({page}) => { await expect(page.locator("main")).toBeVisible(); });\n';
+  fs.writeFileSync(path.join(outside, "external.js"), content);
+  fs.writeFileSync(path.join(target, "local.spec.js"), content);
   fs.symlinkSync(outside, path.join(target, "linked")); fs.symlinkSync(path.join(outside, "external.js"), path.join(target, "external.js")); fs.symlinkSync(target, path.join(target, "loop"));
   const server = createServer({ projectRoot: f.root });
   const preview = await server.callTool("wls_test_fix", { root: f.root, target });
   const fixed = await server.callTool("wls_test_fix", { root: f.root, target, confirm: true, planHash: preview.structuredContent.planHash });
+  assert.equal(fixed.isError, true); assert.equal(fixed.structuredContent.errorCode, "fix-partial");
   const result = fixed.structuredContent; assert.equal(result.coverageStatus, "partial"); assert.equal(result.skippedEntries.length, 3); assert.equal(result.validationStatus, "unverified");
   assert.equal(fs.readFileSync(path.join(outside, "external.js"), "utf8"), content);
   const escaped = await server.callTool("wls_test_fix", { root: f.root, target: path.join(target, "linked") });

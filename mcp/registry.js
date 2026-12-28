@@ -12,7 +12,7 @@ export const TOOL_PREFIX = "wls_test";
 
 export const TOOL_DESCRIPTORS = [
   {
-    name: 'wls_test_sit_templates', description: '读取SIT Excel模板目录、版式保留范围与严格输入Schema；不写文件，不代表执行测试',
+    name: 'wls_test_sit_templates', description: '读取SIT Excel模板目录与版式范围，detail=full 查看严格输入Schema；不写文件，不代表执行测试',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
@@ -30,8 +30,10 @@ export const TOOL_DESCRIPTORS = [
     name: "wls_test_task",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     _meta: { wl: { sideEffects: "task写本包计划；route/explain/status/doctor-host只读" } },
-    description: "任务技能路由/约束/缺口与可观测回执：task 仅持久化规划，route/explain/status/doctor-host 只读；安装不能证明宿主加载",
+    description: "测试入口。补回归用例、审查断言、接口与 Playwright 测试、失败复盘和性能对比先传原话 input。mode=route 仅读，task 只记录计划，status 用同一 runId 核对实际工具和未验证项。兼容原有 action/task 参数。",
     inputSchema: { type: "object", properties: {
+      mode: { type: "string", enum: ["task", "route", "explain", "status", "doctor-host"], description: "与 BD 一致。省略时仅记录任务计划。" },
+      input: { type: "string", description: "当前任务原话，保留否定、只读限制和目标范围。" },
       action: { type: "string", enum: ["task", "route", "explain", "status", "doctor-host"] },
       task: { type: "string" }, root: { type: "string", description: "可省略；填写时须与 MCP 启动时绑定的项目根一致" },
       runId: { type: "string", description: "与实际执行命令复用的任务关联 ID" },
@@ -123,8 +125,8 @@ export const TOOL_DESCRIPTORS = [
   },
   {
     name: "wls_test_smoke_select",
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    _meta: { wl: { sideEffects: "只读已有用例并返回选择结果" } },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    _meta: { wl: { sideEffects: "只读已有用例并返回选择结果，关联 runId 时写入选取回执" } },
     description: "从全量用例筛选冒烟测试套件",
     inputSchema: {
       type: "object",
@@ -196,7 +198,7 @@ export const TOOL_DESCRIPTORS = [
     name: "wls_test_fix",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     _meta: { wl: { sideEffects: "预览返回planHash；confirm=true且携带原planHash后写授权范围内的修复，漂移时零写入" } },
-    description: "预览测试代码反模式修复（F1-F6）；apply须confirm=true和预览planHash，写前重算，修复不等于验证通过",
+    description: "预览 Playwright 硬等待、单来源地址或标题修复（F3/F4/F6）；apply须confirm=true和预览planHash，写前重算，修复不等于验证通过",
     inputSchema: {
       type: "object",
       properties: {
@@ -222,6 +224,7 @@ export const TOOL_DESCRIPTORS = [
         dictFile: { type: "string", description: "字典 JSON 路径（{字段名: [合法值]}）" },
         lenientCoercion: { type: "boolean", description: "类型负例被后端宽恕时记 warn" },
         permWriteProbe: { type: "boolean", description: "对写操作做权限探针（意外成功自动清理）" },
+        readOnly: { type: "boolean", description: "仅验证契约声明的 page / detail 查询。同一 runId 的只读要求自动生效，不执行写入、权限写探针或清理。" },
       },
       required: ["contractPath", "profile"],
     },
@@ -340,12 +343,18 @@ export const TOOL_DESCRIPTORS = [
 const detailSchema = { type: "string", enum: ["summary", "full"] };
 const outputSchema = { type: "string", minLength: 1, description: "显式本地输出文件；省略时不额外写此文件" };
 const topNSchema = { type: "integer", minimum: 1, maximum: 200 };
+const correlation = { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$", description: "复用 task 的 runId 记录本次结果；生成不代表执行" };
 const supportedOptions = {
+  wls_test_task: { detail: detailSchema },
+  wls_test_sit_templates: { detail: detailSchema },
+  wls_test_sit_generate: { runId: correlation },
+  wls_test_fix: { runId: correlation },
+  wls_test_smoke_select: { runId: correlation },
   wls_test_contract_diff: { topN: topNSchema },
-  wls_test_case_generate: { detail: detailSchema, output: outputSchema },
+  wls_test_case_generate: { runId: correlation, detail: detailSchema, output: outputSchema },
   wls_test_audit: { detail: detailSchema, topN: topNSchema },
   wls_test_run_api: { detail: detailSchema, topN: topNSchema, output: outputSchema },
-  wls_test_e2e_generate: { routes: { type: "string", minLength: 1, description: "显式routes.json文件路径" }, ui: { type: "string", enum: ["element-plus", "steel", "ant-design"] }, workstation: { type: "boolean" } },
+  wls_test_e2e_generate: { runId: correlation, routes: { type: "string", minLength: 1, description: "显式routes.json文件路径" }, ui: { type: "string", enum: ["element-plus", "steel", "ant-design"] }, workstation: { type: "boolean" } },
   wls_test_report_generate: { detail: detailSchema, html: { type: "boolean" }, title: { type: "string" } },
   wls_test_gate: { perfThreshold: { type: "number", minimum: 0 } },
 };

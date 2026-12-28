@@ -177,7 +177,7 @@ API 文档
 | `wls_test_quality_analyze` | DI 质量评估+上线判定 |
 | `wls_test_jmeter_validate` | 校验 JMeter jmx 有效性 |
 | `wls_test_audit` | T1-T20 审计（T3/T4 块级精确解析） |
-| `wls_test_fix` | F1-F6 修复（默认预览，confirm 写盘） |
+| `wls_test_fix` | Playwright 语法树修复 F3/F4/F6，预览后用原 planHash 和 confirm 确认。写入后静态复验 |
 | `wls_test_run_api` | API 接口测试执行（异步，真实主键+数据工厂+零污染） |
 | `wls_test_run_playwright` | Playwright 执行 |
 | `wls_test_run_jmeter` | JMeter 执行 |
@@ -195,7 +195,7 @@ stdio 实现要点：async handler 必须 await 后序列化（round-trip 测试
 ```
 AUTH 登录(双模式)      ROUND1 冒烟(批量)      ROUND1 深度(A组)         UI 契约(拦截)        ROUND2 受控写入(B组)     隔离(高风险B组)
 人工(验证码/SSO/MFA)    五硬门+证据附件         列头/搜索收敛/重置/字典    page.route 拦截       三重门禁                 共享状态/无专属数据/无逆操作
-或账号自动填            只读写请求检测          SIT无数据优雅skip        断言端点+payload       UI级(test-fill)/API级     test.skip B组+准则声明
+或账号自动填            只读写请求拦截          SIT无数据优雅skip        断言端点+payload       UI级(test-fill)/API级     test.skip B组+准则声明
                                               (AG col-id/el-table)    任何环境可跑           账本+落库校验+零污染       解除需移出清单
                                                                                              ↓
                                                                        CLEANUP 按账本恢复清理（校验 runId/主键归属）

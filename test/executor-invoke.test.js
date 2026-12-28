@@ -86,3 +86,20 @@ test('public task → execute → status accepts equivalent relative and absolut
     assert.equal(snapshot(), before);
   }
 });
+
+test('whole-project dot targets reach audit with honest applicable-file coverage and preserve missing tests', t => {
+  const { root, request } = fixture(t);
+  fs.writeFileSync(path.join(root, 'README.md'), '# 普通项目介绍\n');
+  const planned = request({ operation: 'task', task: '检查测试代码规范', targets: ['.'], runId: 'whole-project' });
+  assert.equal(planned.envelope.result.integration.ready, true);
+  const executed = request({ operation: 'execute', runId: 'whole-project', executorId: 'audit', parameters: { targets: ['.'] } });
+  assert.equal(executed.envelope.ok, true, JSON.stringify(executed.envelope.error));
+  t.after(() => fs.rmSync(executed.envelope.result.execution.reportsDirectory, { recursive: true, force: true }));
+  assert.equal(executed.envelope.result.integration.stale, false);
+  assert.deepEqual(executed.envelope.result.scopeGaps, []);
+  assert.deepEqual(executed.envelope.result.tools.at(-1).checkedFiles.map(file => file.path), ['tests/sample.test.js']);
+  fs.writeFileSync(path.join(root, 'tests/missed.test.js'), 'import {test,expect} from "@playwright/test"; test("missed",()=>expect(true).toBe(true));\n');
+  const changed = request({ operation: 'status', runId: 'whole-project' });
+  assert.equal(changed.envelope.result.integration.stale, true);
+  assert.ok(changed.envelope.result.scopeGaps.some(gap => gap.path === 'tests/missed.test.js'));
+});

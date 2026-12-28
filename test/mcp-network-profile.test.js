@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { PKG_ROOT } from "../lib/cli/context.js";
+import { taskStatus } from "../lib/cli/commands/tasks.js";
+import { runGate } from "../lib/gate.js";
+import { REPORT_DIMENSIONS } from "../lib/report/dimensions.js";
 import { createServer as httpServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +36,84 @@ const contract = (root, externalPath = "/orders/queryPage", file = "contract.jso
   resource: { module: "orders", entity: "Order" },
   operations: { page: { externalPath, method: "POST" } },
   models: { createRequest: [] }, transport: { successCode: 2000 },
+});
+
+test("只查询从任务延续到 CLI、MCP 和报告，复盘不重跑，查询成功不能抵扣完整冒烟", async t => {
+  const root = project(t), seen = [];
+  let empty = false;
+  const baseUrl = await listener(t, (req, res) => {
+    const path = req.url.split("?")[0];
+    seen.push(req.method + " " + path);
+    res.setHeader("Content-Type", "application/json");
+    const row = { id: "one", orderNo: "A001" };
+    if (path === "/orders/list") res.end(JSON.stringify({ code: 2000, data: empty ? { records: [], total: 0 } : { records: [row], total: 1 } }));
+    else if (path === "/orders/one") res.end(JSON.stringify({ code: 2000, data: row }));
+    else { res.statusCode = 404; res.end(JSON.stringify({ code: 404, message: "not found" })); }
+  });
+  writeJson(root, "package.json", { private: true, devDependencies: { "@agile-team/wl-skills-test": "*" } });
+  config(root, { ready: { mcp: "api-test", baseUrl }, restricted: { mcp: "read-only", baseUrl } });
+  for (const method of ["GET", "POST"]) writeJson(root, method + ".json", {
+    kind: "wl-api-contract", schemaVersion: 1, resource: { module: "orders", entity: "Order" },
+    operations: {
+      page: { method, externalPath: "/orders/list" }, detail: { method: "GET", externalPath: "/orders/{id}" },
+      create: { method: "POST", externalPath: "/orders/add" }, update: { method: "PUT", externalPath: "/orders/{id}" },
+      remove: { method: "DELETE", externalPath: "/orders/{id}" },
+    },
+    models: { createRequest: [{ name: "orderNo", type: "string", required: true }] }, transport: { successCode: 2000 },
+  });
+  const server = createServer({ projectRoot: root });
+  const plan = (runId, input) => server.callTool("wls_test_task", { mode: "task", runId, input });
+  const call = async args => (await server.callTool("wls_test_run_api", {
+    profile: "ready", contractPath: "POST.json", ...args,
+  })).structuredContent;
+  const runId = "query-only";
+  await plan(runId, "运行接口回归，只允许查询，不允许新增删除");
+  const result = await call({ runId, readOnly: false, permWriteProbe: true });
+  assert.equal(result.readOnly, true, JSON.stringify(result).slice(0, 800));
+  assert.equal(result.pass, true, JSON.stringify(result).slice(0, 800));
+  assert.ok(seen.includes("POST /orders/list") && seen.includes("GET /orders/one"));
+  assert.ok(!seen.some(request => request.includes("NOT_EXIST_")));
+  assert.equal(taskStatus({ root, runId }).validationStatus, "passed");
+  await plan(runId, "审计 Playwright 脚本");
+  assert.equal((await call({ runId })).readOnly, true);
+  seen.length = 0;
+  await plan("history", "只复盘接口测试失败记录，不再发送请求");
+  const review = await call({ runId: "history" });
+  assert.match(review.error, /复盘/);
+  assert.deepEqual(seen, []);
+  const denied = await call({ profile: "restricted", readOnly: true });
+  assert.equal(denied.errorCode, "MCP_PROFILE_NOT_AUTHORIZED");
+  assert.deepEqual(seen, []);
+  const allowed = await call({ profile: "restricted", contractPath: "GET.json", readOnly: true });
+  assert.equal(allowed.pass, true, JSON.stringify(allowed).slice(0, 800));
+  assert.ok(seen.length && seen.every(request => request.startsWith("GET ")));
+  seen.length = 0;
+  await plan("complete-api", "运行接口回归");
+  await promisify(execFile)(process.execPath, [join(PKG_ROOT, "bin/wl-skills-test.js"), "run-api",
+    "--contract", "POST.json", "--base-url", baseUrl, "--read-only", "--run-id", "complete-api", "--json", "q.json"], { cwd: root });
+  const smokeResult = join(root, "q.json");
+  const saved = JSON.parse(readFileSync(smokeResult, "utf8"));
+  assert.equal(saved.summary.readOnly, true);
+  assert.ok(seen.length && seen.every(request => request === "POST /orders/list" || request.startsWith("GET /orders/")));
+  assert.ok(taskStatus({ root, runId: "complete-api" }).pendingChecks.includes("api-assertions"));
+  const gate = await runGate({ smokeResult });
+  assert.equal(gate.validationStatus, "unverified");
+  assert.match(gate.inputErrors.join(" "), /只验证了查询/);
+  const report = REPORT_DIMENSIONS.find(d => d.key === "api").render(saved);
+  assert.equal(report.checks[0].pass, false);
+  assert.equal(report.snapshot.api, undefined);
+  empty = true;
+  seen.length = 0;
+  await plan("no-sample", "Run API tests, no writes");
+  const pending = await call({ runId: "no-sample" });
+  assert.equal(pending.pass, false);
+  assert.match(pending.decision, /详情待验证/);
+  assert.ok(seen.length && seen.every(request => request === "POST /orders/list"));
+  assert.ok(taskStatus({ root, runId: "no-sample" }).pendingChecks.includes("api-query-assertions"));
+  empty = false;
+  const repeated = await call({ runId: "no-sample" });
+  assert.equal(repeated.pass, true);
+  assert.equal(taskStatus({ root, runId: "no-sample" }).validationStatus, "passed");
 });
 
 test("MCP request scope rejects untrusted destinations, raw inputs and unauthorized profiles before outbound", async t => {

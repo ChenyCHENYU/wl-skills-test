@@ -164,19 +164,21 @@ test("Playwright: 从 page-spec 生成脚本含选择器", () => {
     assert.ok(script.includes("import"));
     assert.ok(script.includes("订单列表"));
     assert.ok(script.includes("新增"));
-    assert.ok(script.includes("数据闭环"));
+    assert.ok(script.includes("test.skip("));
+    assert.doesNotMatch(script, /\.el-|保存|确定/);
   } finally {
     rmSync(tmpFile, { force: true });
   }
 });
 
-test("Playwright: 从 wl-api-contract 生成 CRUD 测试", () => {
+test("Playwright: 从 wl-api-contract 只生成已声明的查询，写入移至受控链路", () => {
   const tmpFile = join(process.cwd(), ".tmp-api-contract.json");
   writeFileSync(tmpFile, JSON.stringify(SAMPLE_CONTRACT));
   try {
     const script = generatePlaywrightScript(tmpFile, { baseUrl: "http://test.com" });
     assert.ok(script.includes("queryPage"));
-    assert.ok(script.includes("save"));
+    assert.ok(!script.includes("/order/save"));
+    assert.ok(script.includes("test.skip("));
     assert.ok(script.includes("Order"));
   } finally {
     rmSync(tmpFile, { force: true });

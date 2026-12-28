@@ -79,7 +79,7 @@ rl.on("line", (line) => {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: { tools: {}, resources: {} },
           serverInfo: SERVER_INFO,
-          instructions: "代码/测试任务先调用 wls_test_task(action:task) 记录所选技能、基线和缺口；按需读取 canonical 文件。执行工具复用 runId，结束调用 action:status。" + observation.MCP_RECEIPT_GUIDANCE,
+          instructions: "测试任务先调用 wls_test_task，传 mode=task 和原话 input。只读分流用 mode=route。展示匹配技能、待检查项和 runId。按需读取 requiredFiles，执行后用同一 runId 调用 mode=status。" + observation.MCP_RECEIPT_GUIDANCE,
         },
       });
       break;

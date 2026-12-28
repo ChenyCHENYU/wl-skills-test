@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { runJmeter, parseJtlResults } from '../lib/executors.js';
 import { createInstallPlan, applyInstallPlan } from '../lib/cli/install-state.js';
 import { PKG } from '../lib/cli/context.js';
+import { observe, taskOptions, readTestStatus } from '../lib/observed-execution.js';
+import { discoverDimensionResults, generateReport } from '../lib/report-generator.js';
+import { perfCompare } from '../lib/perf-compare.js';
+import { runGate } from '../lib/gate.js';
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function fixture(t) {
@@ -25,6 +29,78 @@ fs.writeFileSync(args[args.indexOf('-l')+1], 'timeStamp,elapsed,label,success\\n
 `, { mode: 0o755 });
   return { root, bin, plan: path.join(root, 'plan.jmx'), argsFile: path.join(root, 'args.json') };
 }
+test('current metrics must be valid before comparing, gating, creating or updating a baseline', async t => {
+  const {root} = fixture(t);
+  const currentPath = path.join(root, 'current.json'), baselinePath = path.join(root, 'baseline.json');
+  const initial = {samples: 100, p50: 10000, p95: 10000, p99: 10000, errorRate: 0};
+  fs.writeFileSync(baselinePath, JSON.stringify(initial));
+  const baselineStorePath = path.join(root, 'new.json');
+  for (const delta of [{p95:undefined}, {p99:-1}, {errorRate:undefined}, {samples:0}, {failed:1}, {timedOut:true}]) {
+    fs.writeFileSync(currentPath, JSON.stringify({...initial,...delta}));
+    assert.ok((await perfCompare({currentPath, autoBaseline:true, baselineStorePath})).error);
+    assert.equal(fs.existsSync(baselineStorePath), false);
+    assert.equal((await runGate({perfCurrent:currentPath, perfBaseline:baselinePath})).pass, false);
+    assert.ok((await perfCompare({currentPath,autoBaseline:true,baselineStorePath:baselinePath,updateBaseline:true})).error);
+    assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath)), initial);
+  }
+  fs.writeFileSync(currentPath, JSON.stringify({...initial,p99:11501,errorRate:1.001}));
+  assert.deepEqual((await perfCompare({currentPath,baselinePath})).worst,['p99','errorRate']);
+  for (const threshold of [NaN,-1,Infinity]) assert.ok((await perfCompare({currentPath,baselinePath,threshold})).error);
+});
+test('指定基线不可回退，当前样本和同一文件的别名都不能自证无劣化', async t => {
+  const {root} = fixture(t);
+  const currentPath = path.join(root,'current.json');
+  const store = path.join(root,'perf-baseline.json');
+  const alias = path.join(root,'link.json');
+  const input = JSON.stringify({samples:100,p50:12,p95:75,p99:80,errorRate:0});
+  fs.writeFileSync(currentPath,input);
+  fs.writeFileSync(store,input);
+  fs.linkSync(currentPath,alias);
+  const options = {currentPath,autoBaseline:true,baselineStorePath:store};
+  assert.ok((await perfCompare({...options,baselinePath:path.join(root,'missing.json')})).error);
+  assert.ok((await perfCompare({...options,baselinePath:store,baselineStorePath:alias,updateBaseline:true})).error);
+  assert.equal(fs.readFileSync(currentPath,'utf8'),input);
+  for (const baseline of [currentPath,alias]) {
+    assert.equal((await runGate({perfCurrent:currentPath,perfBaseline:baseline})).pass,false);
+  }
+  assert.equal((await perfCompare(options)).regressed,false,'两次独立采样允许指标完全相同');
+});
+
+test('JMeter receipt checks raw samples, source dimension and execution completeness', {skip:process.platform==='win32'}, async t => {
+  const {root, bin, plan, argsFile} = fixture(t), previous = process.env.WL_JMETER_FIXTURE_ARGS;
+  process.env.WL_JMETER_FIXTURE_ARGS = argsFile;
+  t.after(() => previous === undefined ? delete process.env.WL_JMETER_FIXTURE_ARGS : process.env.WL_JMETER_FIXTURE_ARGS = previous);
+  applyInstallPlan(createInstallPlan(root, {filesDir:path.join(pkg,'files'), version:PKG.version}));
+  const opts = {root, runId:'samples'}, exec = () => runJmeter({cwd:root,jmxPath:plan,jmeterPath:bin});
+  const result = await observe('run-jmeter', opts, [plan], exec);
+  const status = () => readTestStatus(taskOptions(opts));
+  const report = () => generateReport({projectRoot:root, jmeter:result.correlatedResultFile, strictCorrelation:true});
+  assert.equal(status().stale,false);
+  assert.equal(report().validationStatus,'passed');
+  assert.ok(generateReport({projectRoot:root,audit:{...result,summary:result},strictCorrelation:true}).error);
+  fs.appendFileSync(result.jtlPath, '1700000000101,250,fixture,false\n');
+  assert.equal(status().stale,true);
+  assert.equal(report().validationStatus,'partial');
+  assert.match(report().report,/JTL/);
+  fs.unlinkSync(result.jtlPath);
+  assert.equal(status().stale,true);
+  fs.writeFileSync(path.join(path.dirname(result.correlatedResultFile),'api-result.json'),'{');
+  assert.ok(discoverDimensionResults(path.join(root,'test-reports'),opts).error);
+  fs.appendFileSync(bin,'process.exitCode=1;');
+  const aborted = await exec();
+  assert.equal(aborted.samples,2);
+  assert.equal(aborted.pass,false);
+  assert.ok(aborted.error);
+});
+test('JTL duplicate columns, truncated rows and contradictory counts never pass', async t => {
+  const file=path.join(fixture(t).root,'bad.jtl');
+  for (const csv of ['elapsed,success,success\n1,true,false','elapsed,success,label\n2,true']) {
+    fs.writeFileSync(file,csv);
+    assert.equal((await parseJtlResults(file)).pass,false);
+  }
+  assert.equal(generateReport({jmeter:{samples:2,failed:2,p99:20,errorRate:0}}).domainPass,false);
+  assert.equal(generateReport({jmeter:{samples:201,failed:2,p99:20,errorRate:1}}).domainPass,true);
+});
 test('JTL empty/header-only/invalid elapsed cannot become green statistics', async (t) => {
   const { root } = fixture(t), file = path.join(root, 'result.jtl');
   for (const csv of ['', 'timeStamp,elapsed,label,success\n', 'timeStamp,elapsed,label,success\n1700000000000,bad,fixture,true\n', 'timeStamp,elapsed,label,success\n1700000000000,300,fixture,true\n1700000000100,bad,fixture,true\n']) {

@@ -107,7 +107,7 @@ export function createMcpNetworkContext(projectRoot = process.cwd()) {
     if (!profileIsFresh()) throw problem("MCP_PROFILE_CHANGED", "项目档案或 .env 已变化；请重连 MCP 后再执行远程工具");
   }
 
-  function resolveProfile(name, { writes = false } = {}) {
+  function resolveProfile(name, { writes = false, queryOnly = false } = {}) {
     assertProfileFresh();
     const config = profileName.test(name) && profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
     if (!config || !["api-test", "read-only"].includes(config.mcp) || (writes && config.mcp !== "api-test")) {
@@ -115,7 +115,26 @@ export function createMcpNetworkContext(projectRoot = process.cwd()) {
         ? '请在项目 wl-test.config.json 的 profiles 中配置目标档案，设置 mcp 为 "api-test"，重连后以 profile 指定；此工具会发送真实写入和清理请求'
         : '请在项目 wl-test.config.json 的 profiles 中配置目标档案，设置 mcp 为 "read-only" 或 "api-test"，重连后以 profile 指定');
     }
-    return networkProfile(config, env);
+    const profile = networkProfile(config, env);
+    if (!queryOnly || config.mcp !== "read-only") return profile;
+    // A query label in a supplied contract cannot authorize POST on a
+    // restricted profile. Keep the existing destination and redirect checks.
+    const requireGet = method => {
+      if ((method || "GET").toUpperCase() !== "GET") {
+        throw problem("MCP_PROFILE_NOT_AUTHORIZED", "只读档案仅允许 GET。请核对查询契约与认证方式。");
+      }
+    };
+    return {
+      ...profile,
+      validateDestination(path, method) {
+        requireGet(method);
+        return profile.validateDestination(path);
+      },
+      fetchImpl(input, init = {}) {
+        requireGet(init.method);
+        return profile.fetchImpl(input, init);
+      },
+    };
   }
 
   return { root, requireProjectRoot, pathWithinProject, checkOutputFile, writeOutputFile, resolveProfile, assertProfileFresh, profileIsFresh };

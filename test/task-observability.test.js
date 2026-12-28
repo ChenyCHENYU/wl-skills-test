@@ -176,7 +176,7 @@ test('status and report: immutable receipts correlate one run, detect stale inpu
     assert.ok(taskStatus({ root: f.root, runId: 'audit-scope' }).scopeGaps.some(gap => gap.path === 'tests/support.js'));
     const page = path.join(f.root, 'page-spec.json'); fs.writeFileSync(page, '{}');
     const linked = path.join(f.root, 'api.json'); fs.writeFileSync(linked, '{"revision":1}');
-    const api = observeSync('run-api', { root: f.root, runId: 'linked-api' }, [page], () => ({ checkedFiles: [page, linked], summary: { pass: true, passRate: 100, total: 1, passed: 1 }, results: [{ id: 'page', status: 'pass' }] }));
+    const api = observeSync('run-api', { root: f.root, runId: 'linked-api' }, [page], () => ({ checkedFiles: [page, linked], summary: { pass: true, passRate: 100, total: 1, passed: 1, failed: 0 }, results: [{ id: 'page', status: 'pass' }] }));
     assert.equal(generateReport({ api, projectRoot: f.root, strictCorrelation: true }).validationStatus, 'passed');
     fs.writeFileSync(linked, '{"revision":2}');
     assert.equal(taskStatus({ root: f.root, runId: 'linked-api' }).stale, true);

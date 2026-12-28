@@ -23,6 +23,10 @@ import { execSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+if (process.platform === "darwin" && process.env.CODEX_SANDBOX === "seatbelt") {
+  throw new Error("请先为本地模拟浏览器命令申请 macOS 运行授权");
+}
+
 const PKG_ROOT = "D:/office-project/wl/wl-skills-test";
 const PRODUCE = "D:/office-project/wl/wl-ui-produce";
 const SANDBOX = join(PKG_ROOT, ".tmp-simulate");
@@ -108,6 +112,7 @@ try {
 
   // 复用生成的资产（与 playwright test 运行时同一份代码）
   process.env.E2E_API_PREFIX = "/pl";
+  process.env.E2E_BASE_URL = process.env.E2E_API_BASE = mockUrl;
   const { monitorPage } = await import(pathToFileURL(join(SANDBOX, "e2e/support/network-monitor.js")).href);
   const selectorsMod = await import(pathToFileURL(join(SANDBOX, "e2e/support/selectors.js")).href);
   const sel = selectorsMod.sel;
@@ -121,9 +126,11 @@ try {
   const failures = [];
 
   for (const pageEntry of pagesMod.PAGES) {
-    const context = await browser.newContext({ baseURL: mockUrl });
+    const context = await browser.newContext({ baseURL: mockUrl, serviceWorkers: "block" });
     const page = await context.newPage();
-    const monitor = monitorPage(page, { readonly: true, isBusinessApi: envMod.isBusinessApi });
+    const monitor = await monitorPage(page, {
+      api: { ...envMod.API, operations: { page: { method: "POST", path: "/pl/base-data/material/queryPage" } } },
+    });
     try {
       await page.goto(pageEntry.route, { waitUntil: "domcontentloaded", timeout: 20000 });
       await page.waitForSelector(sel.gridWait, { timeout: 15000 });

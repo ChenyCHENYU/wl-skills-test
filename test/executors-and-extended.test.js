@@ -74,13 +74,13 @@ test("autoFix: F4 硬编码 URL 替换", async () => {
 
   writeFileSync(
     join(TMP, "hardcoded.spec.js"),
-    `test("goto", async ({ page }) => {\n  await page.goto("https://prod.example.com/admin");\n  await expect(page.locator("h1")).toBeVisible();\n});\n`,
+    `import { test, expect } from "@playwright/test";\ntest("goto", async ({ page }) => {\n  await page.goto("https://prod.example.com/admin");\n  await expect(page.locator("h1")).toBeVisible();\n});\n`,
   );
 
   try {
     const result = autoFix(join(TMP, "hardcoded.spec.js"));
     assert.ok(result.changed);
-    assert.ok(result.content.includes("BASE_URL"), "应引入 BASE_URL");
+    assert.ok(result.content.includes('new URL("/admin", process.env.BASE_URL).href'), "应保留实际路径并使用 BASE_URL");
     assert.ok(!result.content.includes("https://prod.example.com"), "应替换硬编码 URL");
     assert.ok(result.fixes.some((f) => f.rule === "F4"));
   } finally {

@@ -37,7 +37,7 @@
 
 同时使用多个宿主时，在项目 `wlSkills.hosts` 或安装命令 `--hosts codex,claude,zcode` 中明确选择实际宿主；模型名不参与目录选择。五包各保留一个任务网关，具体 Skill 按需读取，不复制整套技能到每个编辑器。Qoder 使用 `.qoder/skills` 原生目录；Trae 当前仅核实规则引导和手动导入，不把 `.agents` 文件存在当作原生发现成功。
 
-四个 MCP 服务会先显示简短中文调用回执，保留实际 `runId`、工具名与执行/验证状态；部分验证会说明未完成原因。机器调用方优先读取 `structuredContent`，兼容 JSON 保留在后续文本块，不再固定对 `content[0].text` 做 `JSON.parse`。仅工具返回、计划建立、检查通过分别展示；没有关联检查记录时明确说明。
+Test 的 MCP 首条文字回执显示匹配技能、实际工具、`runId` 和验证结果。程序从 `structuredContent` 读取数据。只读取文本的旧宿主可在 MCP 服务进程设置 `WL_TEST_MCP_TEXT_JSON=1`，恢复第二个 JSON 文本块。任务状态和 SIT 模板目录默认返回摘要，传 `detail: "full"` 查看完整记录。
 
 ZCode 用户请使用 `--host zcode`，打开实际项目，在 Settings → Skills 刷新并核对启用；仍未出现时用新会话验证。ZCode 不会递归发现所有子项目，也不会合并子项目 AGENTS；不要为显示五包而复制同名入口。每包说明应把具体用途放在前 250 字符，超 1024 字符会被丢弃。显式选择和自然语言自动选择共用技能清单，自动选择还受元数据预算、当前 Agent 的工具开关与任务匹配影响。[官方技能说明](https://zcode.z.ai/en/docs/skill)
 
@@ -91,7 +91,7 @@ npx --no-install wl-skills-test validate --json
 | 环节 | 如何处理 | 验收点 |
 | --- | --- | --- |
 | 检查 | `task` 建立范围，`audit` 扫描适用规则 | 指向具体文件、规则和缺失断言 |
-| 修复 | 先用 `fix --dry-run` 预览；授权后运行 `fix` | F1–F6 覆盖项用脚本处理；业务预期仍需确认 |
+| 修复 | 先用 `fix --dry-run` 预览；授权后运行 `fix` | 仅自动处理可确认的 Playwright 等待、导航地址和标题。业务断言由开发者核对 |
 | 复扫与执行 | 再次审计；在已授权测试环境执行 Playwright | 代码问题消除、真实断言结果与跳过项分别保留 |
 | 反馈 | 同一 `runId` 查看 `status` 并生成报告 | 可追溯本次检查，修复前后问题可对照 |
 
@@ -108,9 +108,50 @@ npx --no-install wl-skills-test report --run-id order-review --html
 
 报告默认位于 `test-reports/runs/<runId>/`，命令输出实际路径。执行器报告问题和失败时返回非零退出码；空样本、失效证据和未执行项保持未验证。
 
+### 说清这次要做什么
+
+与 BD 共用一套提问方式。MCP 调用 `wls_test_task({ mode: "route", input: "<原话>" })` 只读判定，实际任务选 `mode: "task"`。本地命令支持 `--input`，原有参数继续可用。看 `requiredChecks` 区分生成、执行与复盘。`suggestedTools` 是下一步建议，实际结果以同一 `runId` 的 `status` 为准。
+
+| 可以直接这样说 | Test 会核对什么 |
+| --- | --- |
+| 看看 Playwright 脚本里的等待，先别运行 | 静态检查脚本里的等待和断言，不生成新脚本 |
+| 排查接口测试失败 | 先读同一任务的失败步骤、断言和清理记录，复跑前确认环境 |
+| 只分析这份 JTL | 读取已有样本，保留需要人工确认的结论，不启动压测 |
+| 对比本次性能和基线 | `perf-compare --current current.jtl --baseline base.jtl --run-id <id>` 或 `wls_test_gate`，首次建立基线不算已比较 |
+| 跑 JMeter 并对比基线 | 分别核对原始样本和基线对比。先确认目标和并发预算，样本被替换或删除后重新验证 |
+
+MCP 目录审计默认显示各状态的检查数量、失败项和还需处理的步骤。用 `wls_test_task({ action: "status", runId, detail: "full" })` 查看完整事件和文件哈希。执行器、项目配置或证据变化后，按原目标重新规划并复验。
+
+性能对比需要两份独立的采样结果。指定基线找不到时会直接提示，当前文件的别名也不能充当基线。两次独立采样允许指标相同。
+
+### 从接口契约生成用例
+
+先确认契约描述的是哪类能力。BD 的数据库镜像和跨系统投影仅供人工核对，不能据此推断新增和删除接口。只读汇总、非标准路由等需要提供声明实际操作、方法与路径的 `wl-api-contract`。数值精度、必填与可空按响应模型核对，单位换算和缺省业务值保留明确的人工核对项。
+
+已有 Kit 或 BD 的接口契约时，可以先让 AI 执行这条请求。
+
+> 读取项目里的 contract.json 生成订单测试用例，保存到 cases.json。筛选冒烟用例，列出尚未覆盖的操作。不要发送业务请求。
+
+使用 BD 的协作契约时，分页参数不参与组合筛选。更新需要原始版本号时，先确认详情中的版本，再提交并回读。没有版本约束的项目沿用自身契约。只声明了字段模型的接口仍能列出人工核对项，不推断新增权限或请求路径。
+
+| 目标 | 选择的工具 | 可以确认的结果 |
+| --- | --- | --- |
+| 写出用例 | `wls_test_case_generate` 指定 `output`，或 `run-gen --type cases --json cases.json` | 记录源契约和产物。仅预览不算落盘 |
+| 选取冒烟用例 | `wls_test_smoke_select` 读取上述 JSON | 返回选取数量和用例，尚未执行 |
+| 生成脚本 | `run-gen --type playwright` 或 `wls_test_e2e_generate` | 单文件脚本只读。多文件工程另有受控写入和清理账本 |
+| 验证行为 | `run-playwright` 或 `run-api` | 按实际文件、请求、断言、跳过项和清理复查给出结论 |
+
+关联任务时复用 `--run-id` 或 MCP 的 `runId`。多步任务按阶段建立计划。修改脚本、关联契约、已记录的配置或依赖后，请重新执行受影响步骤。原生 Jest、JUnit、pytest 项目继续用自己的测试命令，Test 不会把用例文档计成这些框架的运行证据。
+
+- **只读测试**会在首次导航前安装请求监控。缺少接口事实时仅核对可观察的界面行为，接口结果保留为未验证。
+- **写入测试**需要已授权的测试环境，以及能确认新增归属、按主键清理和回查的契约。返回旧主键、数据被替换或清理失败时，保留待核验记录。旧版脚手架需在新目录生成并对比后迁移，旧账本中缺少归属依据的记录请人工核对。
+- **自动修复**后会重新读取文件并静态复验。若将单一来源的绝对导航地址参数化，请在运行前配置 `BASE_URL`。复验仍有错误时先看文件和规则，再执行受影响用例。
+
 ### MCP 调用与回执
 
-MCP 默认关闭。按项目实际宿主配置 `wlSkills.mcp: true`，或执行 `init --hosts codex --mcp`；`update --no-mcp` 显式关闭。安装器按已验证的宿主原生格式合并本包节点，使用项目内已安装的 MCP 脚本与明确 `WL_PROJECT_ROOT`；未支持的格式显示手动接入诊断。启动服务的兼容命令仍为 `wl-skills-test --mcp`，它与安装参数分别处理。
+新项目默认给所选宿主配置 MCP，已有项目保留原选择。例如 `init --hosts codex,gemini` 共用一份技能入口，分别配置两个客户端。若项目设置了 `wlSkills.mcpHosts`，只为名单内的已选宿主写入服务配置。空数组只保留技能入口。
+
+用 `update --no-mcp` 关闭项目 MCP，`update --mcp` 恢复。安装器保留外来配置，使用项目内已安装的 MCP 脚本和明确的 `WL_PROJECT_ROOT`。未支持的格式会提示手动接入。`wl-skills-test --mcp` 单独使用时仍为启动服务的兼容命令。
 
 节点归属集中在清单 `managedMcp.records`。切换宿主或清理只撤销未经修改的本包节点，保留其他工具、用户注释、原有配置与同名服务；`--force` 不覆盖这些内容。启动器校验 `WL_PROJECT_ROOT` 后再接收请求，非法或不存在的根目录直接报错，不退回其他目录执行。配置、工具列表和真实连接分别验收。
 
@@ -119,6 +160,8 @@ MCP 默认关闭。按项目实际宿主配置 `wlSkills.mcp: true`，或执行 
 `wls_test_fix` 默认返回预览、`fileCount` 和 `planHash`；评审后携带 `confirm: true` 与该哈希执行。源文件、目标清单或生成内容变化会拒绝写入，须重新预览；生产写入阻断、项目边界检查与失败回滚继续生效。直接 CLI 的授权约定保持原有行为，不能把 MCP 的 `confirm` 当作跨入口授权。
 
 远程测试的地址和凭据由项目维护者在本机配置。将已授权的测试环境写入项目根的 `wl-test.config.json`，凭据通过宿主环境或项目 `.env` 提供，修改后重连 MCP。
+
+CLI 的 `run-api` 和 `dict-sync` 也按档案解析。显式指定的 `--config`、`--profile` 或目标地址无效时，请先按提示纠正。切换服务地址时使用目标档案自己的凭据，项目 `.env` 只在本次读取时生效。
 
 ```json
 {
@@ -135,7 +178,10 @@ MCP 默认关闭。按项目实际宿主配置 `wlSkills.mcp: true`，或执行 
 }
 ```
 
-- `wls_test_run_api` 接收 `profile` 和 `contractPath`。档案需明确设置 `mcp: "api-test"`。包含新增的契约同时提供按单条主键删除和列表复查接口。总时限到达后，已登记主键仍有有限时间清理和复查。复查失败或只覆盖部分记录时，报告保留待核验状态。`noPermToken` 可省略。需要自动登录时，可在同一档案的 `auth` 中设置 `usernameEnv`、`passwordEnv` 和可选 `loginPath`。
+- **只查列表和详情**。用 `run-api --contract contract.json --profile <档案> --read-only --run-id <id>` 或 `wls_test_run_api({ profile, contractPath, readOnly: true, runId })`。只读档案 `mcp: "read-only"` 仅允许 GET。若分页查询按契约使用 POST，请先核实它无写入副作用，并选择已授权的 `api-test` 档案。只查询的任务沿用原任务号时自动限制执行范围，跳过业务写入、写探针和清理。只查询的报告不能作为完整冒烟通过的证据。
+- **完整接口回归**。MCP 需要 `mcp: "api-test"`。包含新增的契约同时提供按单条主键删除和列表复查接口。只清理能确认归属的记录，复查不一致时保留待核验状态。遇到 401 不自动重发写请求，请先按业务键确认是否落库。`noPermToken` 可省略。需要自动登录时，可在同一档案的 `auth` 中设置 `usernameEnv`、`passwordEnv` 和可选 `loginPath`。
+- **复盘失败**。沿用复盘任务号读取报告和回执，不再发起测试请求。要复跑时先确认范围，使用新的执行任务号。
+- **详情待验证**。若契约同时声明列表和详情，详情会使用本次列表返回的真实主键。列表为空或缺少主键时，换用含可读记录的隔离样本，沿用原任务号复查。
 - `wls_test_dict_sync` 接收 `profile`。`wls_test_gen_contract` 接收 `profile`，或以 `swagger` 指定项目内本地 JSON。仅需读取远程字典或 OpenAPI 时，使用 `mcp: "read-only"`。
 - 旧 MCP 调用把 `baseUrl`、`token`、`noPermToken`、`auth`、`dictApi` 或远程 `swagger` 地址移到本机档案，工具参数改传档案名。HTTP 请求限制在已授权基址和接口路径内，拒绝重定向。档案或 `.env` 改动后需要重连。在 API 测试执行期间发生的改动会在回执中标为待核验。MCP 报告隐藏已知凭据，快照保留请求位置和状态，省略原始报文。原有 CLI 参数和配置合并规则继续可用。
 
@@ -152,7 +198,7 @@ npx --no-install wl-skills-test ci --type gitlab --dry-run
 
 模板供接入负责人审阅、配置实际环境与检查项后使用；不会自动修改远端 GitLab / Jenkins。Test 的 `gate` 聚合测试审计、E2E、冒烟、DI 和性能证据；跨项目的 Git 钩子、构建门禁及通知编排由 [skills-gate](https://github.com/ChenyCHENYU/wl-skills-gate) 接线。
 
-SIT 交付从[事实输入示例](docs/examples/sit-input.json)开始，`sit generate` 生成工作簿与附件，`sit verify` 校验准备或转 UAT 条件；生成交付物不代表测试已执行或客户已签收。
+普通任务不强制套用两轮 Excel 交付。明确要求 SIT 交付或使用 `--domain sit` 时，从[事实输入示例](docs/examples/sit-input.json)开始，`sit generate` 生成工作簿与附件，`sit verify` 校验准备或转 UAT 条件；生成交付物不代表测试已执行或客户已签收。
 
 ## 常用维护
 

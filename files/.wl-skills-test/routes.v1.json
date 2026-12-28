@@ -139,6 +139,7 @@
       "path": ".github/skills/case/test-case-generator/SKILL.md",
       "phrases": [
         "生成测试用例",
+        "创建测试用例",
         "编写测试用例",
         "生成接口测试用例",
         "编写接口测试用例",
@@ -511,6 +512,7 @@
       "path": ".github/skills/perf/perf-script-generator/SKILL.md",
       "phrases": [
         "JMeter 脚本",
+        "性能测试脚本",
         "生成 jmx",
         "压测脚本",
         "jmeter script"

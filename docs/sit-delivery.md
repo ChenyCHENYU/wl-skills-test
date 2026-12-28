@@ -54,7 +54,7 @@ wl-skills-test status --run-id sit-2026-01 --json
 
 公开 `executor-invoke-v1` 的 `sit-verify` 参数为 `{targets:[输入JSON绝对路径],phase:'pre-sit'|'pre-uat'}`。先建立同项目、同 runId、允许 `sit-delivery-checks` 的任务计划，随后 `protocol request` 执行；宿主必须使用返回的 canonical targets。调用原 CLI，不在适配器复制交付规则。
 
-MCP 提供 `wls_test_sit_templates`、`wls_test_sit_generate`、`wls_test_sit_verify`。后者可传 root/runId 关联真实工具回执，省略 runId 时只读。MCP 运行时按 Schema 拒绝无效类型；不会把 required 仅写作说明。
+`wls_test_sit_templates` 默认列出模板和输入必填项，传 `detail: "full"` 读取完整 Schema 和工作表信息。`wls_test_sit_generate` 传 `runId` 或 CLI 的 `sit generate` 传 `--run-id` 后记录产物哈希。`wls_test_sit_verify` 可传 `root` 和 `runId` 关联交付校验回执，省略 `runId` 时只读。生成工作簿不会补齐两轮执行记录。
 
 ## 测试小组补充的取舍
 

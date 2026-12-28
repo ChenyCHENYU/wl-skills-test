@@ -292,6 +292,7 @@ test("hotfix: findRecordById 精确匹配（子串不再误命中）", async () 
 // ── P1: __fieldMap__ 字段映射消费 ──
 test("hotfix: run-api 消费 dict.json 的 __fieldMap__ 字段级映射", async () => {
   const seenPayloads = [];
+  const records = new Map();
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -299,10 +300,15 @@ test("hotfix: run-api 消费 dict.json 的 __fieldMap__ 字段级映射", async 
       const json = body ? JSON.parse(body) : {};
       if (req.method === "POST" && req.url === "/x/save") {
         seenPayloads.push(json);
+        if (!json.plantCode || records.size) return res.end(JSON.stringify({ code: 422, message: "字段无效或重复" }));
+        records.set("ID1", { ...json, id:"ID1" });
         return res.end(JSON.stringify({ code: 2000, data: "ID1" }));
       }
+      if (req.method === "DELETE" && req.url === "/x/ID1") {
+        return res.end(JSON.stringify({ code: records.delete("ID1") ? 2000 : 404 }));
+      }
       if (req.method === "POST" && req.url === "/x/queryPage") {
-        return res.end(JSON.stringify({ code: 2000, data: { records: seenPayloads.map((p, i) => ({ id: `ID${i + 1}`, ...p })), total: seenPayloads.length } }));
+        return res.end(JSON.stringify({ code: 2000, data: { records: [...records.values()], total: records.size } }));
       }
       res.writeHead(404);
       res.end(JSON.stringify({ code: 404 }));
@@ -322,6 +328,7 @@ test("hotfix: run-api 消费 dict.json 的 __fieldMap__ 字段级映射", async 
       operations: {
         page: { method: "POST", externalPath: "/x/queryPage" },
         create: { method: "POST", externalPath: "/x/save" },
+        remove: { method: "DELETE", externalPath: "/x/{id}" },
       },
       models: { createRequest: [{ name: "plantCode", required: true, type: "string" }] },
       transport: { successCode: 2000 },
@@ -331,6 +338,7 @@ test("hotfix: run-api 消费 dict.json 的 __fieldMap__ 字段级映射", async 
   writeFileSync(dict, JSON.stringify({ pl_plant_code: ["P01", "P02"], __fieldMap__: { plantCode: "pl_plant_code" } }));
   try {
     await runApiTests({ baseUrl: url, contractPath: contract, token: "t", dictFile: dict });
+    assert.equal(records.size, 0, "字段映射探测后应清理本次数据");
     assert.ok(seenPayloads.length > 0, "应有 create 请求");
     assert.equal(seenPayloads[0].plantCode, "P01", "字段映射应注入字典合法值");
   } finally {

@@ -21,7 +21,7 @@ function contract(t, operations) {
   return { contractPath, baseUrl: "http://fixture.invalid" };
 }
 
-function backend({ afterDelete, afterCreate } = {}) {
+function backend({ afterDelete, afterCreate, allowDuplicate = false } = {}) {
   let id = 0;
   const removed = [], calls = [], rows = new Map();
   const fetchImpl = async (input, options) => {
@@ -29,7 +29,7 @@ function backend({ afterDelete, afterCreate } = {}) {
     calls.push(pathname);
     if (pathname === "/orders/save") {
       const body = JSON.parse(options.body);
-      if (!body.orderNo || [...rows.values()].some(row => row.orderNo === body.orderNo)) return response({ code: 4000 });
+      if (!body.orderNo || (!allowDuplicate && [...rows.values()].some(row => row.orderNo === body.orderNo))) return response({ code: 4000 });
       const key = `fixture-${++id}`;
       rows.set(key, { ...body, id: key });
       afterCreate?.();
@@ -49,7 +49,7 @@ function backend({ afterDelete, afterCreate } = {}) {
 test("unscoped DELETE and API-test write contracts missing cleanup stop before any request", async t => {
   const fixture = backend();
   const broad = await runApiTests({ ...contract(t, { page, remove: { ...remove, externalPath: "/orders" } }), fetchImpl: fixture.fetchImpl });
-  const missing = await runApiTests({ ...contract(t, { page, create }), fetchImpl: fixture.fetchImpl, requireScopedCleanup: true });
+  const missing = await runApiTests({ ...contract(t, { page, create }), fetchImpl: fixture.fetchImpl });
   assert.equal(broad.errorCode, "UNSCOPED_REMOVE");
   assert.equal(missing.errorCode, "MCP_CLEANUP_REQUIRED");
   assert.deepEqual(fixture.calls, []);
@@ -59,7 +59,7 @@ test("repeat DELETE requires an ID created and deleted by the current test", asy
   const fixture = backend();
   const result = await runApiTests({ ...contract(t, { page, remove }), fetchImpl: fixture.fetchImpl });
   assert.equal(result.results.find(step => step.kind === "idempotent").status, "skip");
-  assert.ok(fixture.calls.filter(path => path.includes("deleteById/")).every(path => path.includes("/NOT_EXIST_")));
+  assert.ok(fixture.calls.every(path => path === "/orders/queryPage"), "没有本轮新增记录时不探测写入");
 });
 
 test("failed, malformed and incomplete list responses cannot verify cleanup", async t => {
@@ -102,16 +102,13 @@ test("a write without a usable ID remains pending and cannot trigger guessed del
 
 test("a timed-out concurrent write preserves known sibling IDs for cleanup", async t => {
   let validWrites = 0;
-  const fixture = backend();
+  const fixture = backend({ allowDuplicate: true });
   const result = await runApiTests({ ...contract(t, { page, create, remove }), fetchImpl: async (url, opts) => {
     if (new URL(url).pathname !== "/orders/save" || !JSON.parse(opts.body).orderNo) return fixture.fetchImpl(url, opts);
     validWrites++;
-    if (validWrites === 1) return fixture.fetchImpl(url, opts);
+    // Both confirmed writes retain this request's business key even when a concurrent retry gets another ID.
+    if (validWrites === 1 || validWrites === 4) return fixture.fetchImpl(url, opts);
     if (validWrites === 3) throw new Error("synthetic connection lost after send");
-    if (validWrites === 4) {
-      const body = { ...JSON.parse(opts.body), orderNo: "fixture-concurrent-sibling" };
-      return fixture.fetchImpl(url, { ...opts, body: JSON.stringify(body) });
-    }
     return response({ code: 4000 });
   } });
   assert.deepEqual(fixture.removed, ["fixture-1", "fixture-2"]);

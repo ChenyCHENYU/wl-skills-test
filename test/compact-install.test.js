@@ -8,6 +8,7 @@ import { PKG_ROOT } from '../lib/cli/context.js';
 import { inspectInstallation } from '../lib/host-diagnostics.js';
 import { planTask, taskStatus } from '../lib/cli/commands/tasks.js';
 import { observeSync } from '../lib/observed-execution.js';
+import { spawnSync } from 'node:child_process';
 
 const filesDir = path.join(PKG_ROOT, 'files');
 const stateRel = '.wl-skills/state/test/manifest.json';
@@ -24,7 +25,8 @@ function install(root, options = {}) {
 
 test('compact default installs one discoverable gateway and resolves all canonical resources inside the package', t => {
   const root = fixture(t); install(root);
-  assert.deepEqual(fs.readdirSync(root).sort(), ['.agents', '.wl-skills', 'AGENTS.md']);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['.agents', '.codex', '.wl-skills', 'AGENTS.md']);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.codex')), ['config.toml']);
   assert.equal(fs.readFileSync(path.join(root, '.wl-skills/state/.gitignore'), 'utf8'), '*/runs/\n*/cache/\n*/backups/\n');
   assert.deepEqual(inspectInstallation(root).problems, []);
   const state = JSON.parse(fs.readFileSync(path.join(root, stateRel)));
@@ -43,12 +45,23 @@ test('compact default installs one discoverable gateway and resolves all canonic
   assert.ok(status.tools[0].ruleSnapshot.targets.some(file => file.startsWith(PKG_ROOT)));
 });
 
+test('setup uses the compact manifest and points to a real onboarding skill without a second install', t => {
+  const root = fixture(t); install(root);
+  const result = spawnSync(process.execPath, [path.join(PKG_ROOT, 'bin/wl-skills-test.js'), 'setup'], {cwd:root,encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /已安装 .*可读取 13 个技能/);
+  assert.ok(result.stdout.includes(path.join(filesDir, '.github/skills/onboarding/test-onboarding/SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(root, '.github')));
+});
+
 test('selected hosts use common discovery without adopting unrelated editor directories', t => {
   const root = fixture(t); put(root, '.cursor/rules/user.mdc', 'USER');
   put(root, 'package.json', JSON.stringify({ private: true, wlSkills: { schemaVersion: 1, integration: 'compact', hosts: ['codex', 'zcode', 'kilo'] } }));
   install(root);
-  assert.ok(!fs.existsSync(path.join(root, '.kilo')));
-  assert.ok(!fs.existsSync(path.join(root, '.zcode')));
+  assert.deepEqual(fs.readdirSync(path.join(root, '.kilo')), ['kilo.jsonc']);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.zcode')), ['config.json']);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.agents/skills')), ['wl-skills-test']);
+  assert.ok(!fs.existsSync(path.join(root, '.cursor/mcp.json')));
   assert.equal(fs.readFileSync(path.join(root, '.cursor/rules/user.mdc'), 'utf8'), 'USER');
   install(root, { hosts: 'claude,cline', editor: 'all' });
   assert.ok(fs.existsSync(path.join(root, '.claude/skills/wl-skills-test/SKILL.md')));

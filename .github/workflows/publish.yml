@@ -2,7 +2,7 @@ name: Publish npm package
 
 on:
   push:
-    tags: ["v0.34.2"]
+    tags: ["v0.34.3"]
   release:
     types: [published]
 
@@ -35,6 +35,7 @@ jobs:
         run: |
           node scripts/pack-integrity-check.cjs stage "$RUNNER_TEMP/wl-release" "$GITHUB_REF_NAME"
           test -s "$RUNNER_TEMP/wl-release/candidate.json"
+          node scripts/test-pack-check.mjs "$RUNNER_TEMP/wl-release"
           checksum=$(sha256sum "$RUNNER_TEMP/wl-release/candidate.json" | cut -d ' ' -f 1)
           printf 'candidate-sha256=%s\n' "$checksum" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -152,6 +152,10 @@ test("contract-consumer: 消费 wl-api-contract 格式", () => {
     assert.ok(cases.length > 0);
     assert.ok(cases.some((c) => c.type === "permission"));
     assert.ok(cases.some((c) => c.name.includes("orderName 必填校验")));
+    const manual = cases.find(c => c.name.includes("orderName 必填校验"));
+    assert.equal(manual.method, "");
+    assert.equal(manual.path, "");
+    assert.match(manual.description, /仅核对模型/);
   } finally {
     rmSync(tmpFile, { force: true });
   }

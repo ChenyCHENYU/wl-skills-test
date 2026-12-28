@@ -102,13 +102,15 @@ test("audit: 目录递归扫描", () => {
   }
 });
 
-test("autoFix: 补齐 beforeEach", () => {
+test("autoFix: 修复真实导航，保留需人工处理的钩子和硬等待", () => {
   setupTestFiles();
   try {
     const result = autoFix(join(TMP, "bad.spec.js"));
     assert.equal(result.changed, true);
-    assert.ok(result.content.includes("beforeEach"));
-    assert.ok(result.fixes.some((f) => f.rule === "F2"));
+    assert.ok(!result.content.includes("beforeEach"));
+    assert.ok(!result.content.includes("afterEach"));
+    assert.ok(result.content.includes("waitForTimeout(3000)"));
+    assert.ok(result.fixes.some((f) => f.rule === "F4"));
   } finally {
     rmSync(TMP, { recursive: true, force: true });
   }
