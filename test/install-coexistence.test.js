@@ -112,7 +112,10 @@ test('legacy file editor rules migrate without losing customized original rules'
   const root = tmp(t); const old = '@agile-team/wl-skills-test\n\nUSER LEGACY RULE\n';
   write(root, '.cursor', old); install(root);
   assert.equal(read(root, '.cursor/rules/wl-skills-test.legacy.mdc'), old);
-  assert.ok(read(root, '.cursor/rules/wl-skills-test.mdc').includes('alwaysApply: true'));
+  const rule = read(root, '.cursor/rules/wl-skills-test.mdc');
+  assert.match(rule, /alwaysApply: false/);
+  assert.match(rule, /description: .*测试用例/);
+  assert.doesNotMatch(rule, /每次代码或测试任务|npx @agile-team/);
   applyInstallPlan(createCleanPlan(root)); assert.equal(read(root, '.cursor/rules/wl-skills-test.legacy.mdc'), old);
 });
 

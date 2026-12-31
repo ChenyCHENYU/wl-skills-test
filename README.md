@@ -41,6 +41,23 @@ Test 的 MCP 首条文字回执显示匹配技能、实际工具、`runId` 和�
 
 ZCode 用户请使用 `--host zcode`，打开实际项目，在 Settings → Skills 刷新并核对启用；仍未出现时用新会话验证。ZCode 不会递归发现所有子项目，也不会合并子项目 AGENTS；不要为显示五包而复制同名入口。每包说明应把具体用途放在前 250 字符，超 1024 字符会被丢弃。显式选择和自然语言自动选择共用技能清单，自动选择还受元数据预算、当前 Agent 的工具开关与任务匹配影响。[官方技能说明](https://zcode.z.ai/en/docs/skill)
 
+## 独立测试，无需在项目安装 npm 依赖
+
+没有前端工程也能整理用例。把接口说明或验收标准放到个人工作目录，用 AI 编辑器打开它。 电脑需要 Node.js 20+。以下命令按 npm 的全局路径安装一次，后续可重复使用。
+
+```bash
+npm install -g @agile-team/wl-skills-test
+wl-skills-test workspace --hosts codex
+```
+
+打开命令返回的目录，在新会话发送 `$wl-skills-test 根据订单接口说明生成只读回归用例，暂不执行。`。直接检查现有文件可用 `wl-skills-test workspace check ./用例`。支持 Markdown 用例、Playwright 的 spec/test 脚本和 JMeter 计划。静态审计不会调用业务接口。
+
+默认目录为 `~/WL/wl-skills-test`，可用 `--dir` 指定专用空目录。按实际编辑器选 `--hosts codex,gemini` 等。工作目录关联本机安装，工具移动后用 `workspace --refresh` 更新。命令行的 `workspace task "需求"` 只建立任务和提示下一步，`workspace status 任务号` 查回执。多个包协作可指定同一个专用目录和任务号。
+
+**选择 AI 工具**　接入或更新时可加 `--hosts workbuddy`、`--hosts trae`，或用 `--hosts generic` 只生成通用入口。切换只作用于本包。项目统一偏好保存在 `wlSkills.hosts`，单包差异保存在 `wlSkills.packages.test`。没有 package.json 时读取 `.wl-skills/config.json`。 TRAE 需在项目中启用 MCP，WorkBuddy 和通用入口按提示手动添加服务。旧配置关闭 MCP 时，先用 `workspace sync --project <项目路径> --mcp` 预览，确认命令保留单包明确关闭的选择。
+
+已有工程可先用 `wl-skills-test workspace sync --project <项目路径>` 预览已接入包的配置差异。确认后会执行可恢复包的本地 update，同步受管入口。仅对信任的工程和本地执行器使用确认参数。配置就绪后仍需在编辑器中实际调用验证。
+
 ## 精简项目集成
 
 默认 `compact`：规范、技能正文、模板、样例与适配器实现保留在 npm 包内，项目只生成所选宿主的必要入口和安装状态。默认使用通用 `.agents/skills`；Codex、ZCode、Kilo 等共用入口，不因发现 `.cursor` 等目录就自动增加适配。
@@ -151,7 +168,7 @@ MCP 目录审计默认显示各状态的检查数量、失败项和还需处理�
 
 新项目默认给所选宿主配置 MCP，已有项目保留原选择。例如 `init --hosts codex,gemini` 共用一份技能入口，分别配置两个客户端。若项目设置了 `wlSkills.mcpHosts`，只为名单内的已选宿主写入服务配置。空数组只保留技能入口。
 
-用 `update --no-mcp` 关闭项目 MCP，`update --mcp` 恢复。安装器保留外来配置，使用项目内已安装的 MCP 脚本和明确的 `WL_PROJECT_ROOT`。未支持的格式会提示手动接入。`wl-skills-test --mcp` 单独使用时仍为启动服务的兼容命令。
+用 `update --no-mcp` 仅关闭本包 MCP，`update --mcp` 恢复。安装器保留外来配置，使用项目内已安装的 MCP 脚本和明确的 `WL_PROJECT_ROOT`。未支持的格式会提示手动接入。`wl-skills-test --mcp` 单独使用时仍为启动服务的兼容命令。
 
 节点归属集中在清单 `managedMcp.records`。切换宿主或清理只撤销未经修改的本包节点，保留其他工具、用户注释、原有配置与同名服务；`--force` 不覆盖这些内容。启动器校验 `WL_PROJECT_ROOT` 后再接收请求，非法或不存在的根目录直接报错，不退回其他目录执行。配置、工具列表和真实连接分别验收。
 

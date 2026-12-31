@@ -81,6 +81,16 @@ test("只查询从任务延续到 CLI、MCP 和报告，复盘不重跑，查询
   const review = await call({ runId: "history" });
   assert.match(review.error, /复盘/);
   assert.deepEqual(seen, []);
+  for (const [runId, task] of [
+    ["past-results", "我只想知道之前跑过的测试结果，不要重新执行。"],
+    ["case-only", "为订单接口生成只读回归用例，先别执行。"],
+  ]) {
+    await plan(runId, task);
+    assert.match((await call({ runId, readOnly: true })).error, /复盘|不执行测试/);
+    await assert.rejects(promisify(execFile)(process.execPath, [join(PKG_ROOT, "bin/wl-skills-test.js"), "run-api",
+      "--contract", "POST.json", "--base-url", baseUrl, "--run-id", runId], { cwd: root }), /复盘|不执行测试/);
+    assert.deepEqual(seen, []);
+  }
   const denied = await call({ profile: "restricted", readOnly: true });
   assert.equal(denied.errorCode, "MCP_PROFILE_NOT_AUTHORIZED");
   assert.deepEqual(seen, []);

@@ -66,12 +66,15 @@ test("install, diagnosis and repeated updates recover the same project MCP selec
   }
 });
 
-test("selected native MCP hosts use one source scan and separate ownership", t => {
-  const f = fixture(t), original = fs.readdirSync; let scans = 0;
+test("selected native MCP hosts read one gateway without scanning all assets and keep separate ownership", t => {
+  const f = fixture(t), original = fs.readdirSync, read = fs.readFileSync; let scans = 0, reads = 0;
   fs.readdirSync = (dir, ...args) => { if (path.resolve(dir) === filesDir) scans++; return original(dir, ...args); };
+  const gateway = path.join(filesDir, ".agents/skills/wl-skills-test/SKILL.md");
+  fs.readFileSync = (file, ...args) => { if (file === gateway) reads++; return read(file, ...args); };
   let plan;
-  try { plan = f.plan({ hosts: "codex,cursor,claude", mcp: true }); } finally { fs.readdirSync = original; }
-  assert.equal(scans, 1); assert.deepEqual(plan.conflicts, []);
+  try { plan = f.plan({ hosts: "codex,cursor,claude", mcp: true }); }
+  finally { fs.readdirSync = original; fs.readFileSync = read; }
+  assert.equal(scans, 0); assert.equal(reads, 1); assert.deepEqual(plan.conflicts, []);
   assert.equal(fs.existsSync(path.join(f.root, ".codex/config.toml")), false);
   applyInstallPlan(plan);
   assert.deepEqual(Object.keys(f.state().managedMcp.records).sort(), [".codex/config.toml", ".cursor/mcp.json", ".mcp.json"]);

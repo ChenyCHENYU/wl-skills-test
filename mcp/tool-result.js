@@ -37,6 +37,13 @@ export function toolResult(value, context = {}) {
   const report = !failed && generatedReport ? `\n报告=已生成；质量验证=${payload.quality.validationStatus}；质量判定=${payload.quality.decision}` : "";
   const failure = failed && typeof payload.error === "string" ? `\n工具结果：${payload.error}` : "";
   const details = [];
+  if (context.tool === "wls_test_audit" && payload.pass === true && payload.bySeverity?.warning) {
+    const findings = payload.topFindings || payload.findings || [];
+    const first = findings.find(item => item.severity === "warning");
+    const file = first?.file?.split(/[\\/]/).at(-1)?.replace(/[\r\n]/g, " ").slice(0, 120);
+    details.push(`静态审计通过，仍有 ${payload.bySeverity.warning} 项警告。` + (first
+      ? `先看 ${first.rule} · ${file}。${first.suggestion || ""}` : "请查看审计报告。"));
+  }
   if (context.tool === "wls_test_audit" && payload.execution?.executionStatus === "completed" && payload.pass === false) {
     const findings = payload.topFindings || payload.findings || [];
     const first = findings.find(item => item.severity === "fatal") || findings.find(item => item.severity === "error");
@@ -51,7 +58,9 @@ export function toolResult(value, context = {}) {
   const plan = payload.decision || payload;
   if (context.tool === "wls_test_task" && !payload.records && plan.status === "matched") {
     if (plan.suggestedTools?.length) details.push("可用 MCP（待执行） " + plan.suggestedTools.join("、") + "。执行前核对范围与授权。");
-    if (plan.requiredChecks?.includes("review:failure-evidence")) details.push("只复盘原始失败回执和断言，不自动重跑。");
+    if (plan.requiredChecks?.includes("review:failure-evidence")) {
+      details.push("只查看已有测试结果，本轮不重跑。" + (plan.history?.question || plan.history?.hint || ""));
+    }
     if (plan.requiredChecks?.includes("api-query-assertions")) details.push("仅检查列表和详情。沿用本次 runId 和 readOnly=true，跳过全部写操作。");
     if (plan.requiredChecks?.includes("review:scenario-coverage")) details.push("静态审计后逐个核对场景断言，未运行的场景保留待验证。");
   }

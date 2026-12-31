@@ -2,7 +2,7 @@
 
 本项目使用 `@agile-team/wl-skills-test`（v__WL_SKILLS_TEST_VERSION__），测试领域独立可用。
 
-每次代码或测试任务先运行 `node node_modules/@agile-team/wl-skills-test/bin/wl-skills-test.js task "<任务>" --json`，仅规划，不执行业务请求。 本地执行器缺失时仅可用已有同版本缓存：`npx --offline --yes --package @agile-team/wl-skills-test@__WL_SKILLS_TEST_VERSION__ wl-skills-test task "<任务>" --json`；无缓存明确未执行，不静默联网安装。只读取返回的 `skillPaths` 和 `requiredFiles`；13 个技能触发清单保留在执行包内，按 task 返回的实际路径读取，覆盖 onboarding/plan/case/exec/quality/perf。
+仅对已接入本包的非移动项目处理测试用例、接口回归、压测、断言审计和失败复盘。咨询时用只读 `route`，实际任务才运行 `node node_modules/@agile-team/wl-skills-test/bin/wl-skills-test.js task "<任务>" --json`，仅规划，不执行业务请求。 本地执行器缺失时仅可用已有同版本缓存：`npx --offline --yes --package @agile-team/wl-skills-test@__WL_SKILLS_TEST_VERSION__ wl-skills-test task "<任务>" --json`；无缓存明确未执行，不静默联网安装。只读取返回的 `skillPaths` 和 `requiredFiles`；13 个技能触发清单保留在执行包内，按 task 返回的实际路径读取，覆盖 onboarding/plan/case/exec/quality/perf。
 
 编辑前必须展示实际 `notice`：匹配技能或基础约束、实际工具、待检查项和 runId（版本在详情）；命令失败或版本不一致须明示，不能静默跳过。
 

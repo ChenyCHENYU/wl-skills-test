@@ -483,7 +483,10 @@
               },
               "check": {
                 "type": "string"
-              }
+              },
+              "severity": { "enum": ["fatal", "error", "warning", "info"] },
+              "findingCount": { "type": "integer", "minimum": 0 },
+              "suggestion": { "type": "string" }
             },
             "additionalProperties": false
           }
@@ -668,6 +671,9 @@
         "reason": {
           "type": "string"
         },
+        "severity": { "enum": ["fatal", "error", "warning", "info"] },
+        "findingCount": { "type": "integer", "minimum": 0 },
+        "suggestion": { "type": "string" },
         "evidencePaths": {
           "type": "array",
           "items": {

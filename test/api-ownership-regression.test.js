@@ -407,3 +407,33 @@ test("ambiguous IDs and unsafe integers stay unverified without targeting a gues
     assert.equal(requests.some(method => ["PUT", "DELETE"].includes(method)), false);
   }
 });
+
+test("同毫秒并发负例使用独立业务键，避免前一个反例干扰后一个字段校验", async t => {
+  t.mock.method(Date, "now", () => 12000);
+  const input = contract(t, {
+    operations: { page, create: operations.create, remove: operations.remove },
+    models: { createRequest: [...fields, { name: "remark", type: "string", required: true }] },
+  });
+  const attempts = [];
+  let row;
+  const result = await runApiTests({ ...input, fetchImpl: async (url, options) => {
+    if (url.endsWith("/list")) return reply({ records: row ? [row] : [], total: row ? 1 : 0 });
+    if (url.endsWith("/add")) {
+      const body = JSON.parse(options.body);
+      if (!body.orderNo) return reply(null, 422);
+      if (!body.description || !body.remark) {
+        attempts.push(body.orderNo);
+        return reply(null, 422);
+      }
+      if (row) return reply(null, 409);
+      row = { ...body, id: "our-row" };
+      return reply({ id: row.id });
+    }
+    if (url.endsWith("/our-row")) row = undefined;
+    return reply(true);
+  } });
+  assert.equal(attempts.length, 2);
+  assert.equal(new Set(attempts).size, 2);
+  assert.ok(attempts.every(key => key.startsWith(result.summary.businessKey)));
+  assert.equal(result.summary.cleanup.verified, true);
+});

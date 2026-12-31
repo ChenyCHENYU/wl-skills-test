@@ -365,3 +365,122 @@ test('CLI 生成前拒绝指向其他文件的硬链接和悬空链接，保留�
   assert.equal(fs.readFileSync(path.join(root,'other.md'),'utf8'), 'original');
   assert.equal(fs.existsSync(path.join(root,'missing.md')), false);
 });
+
+test('真实钩子和普通字符串分开识别，非阻断警告保留数量、路径和建议', async t => {
+  const { root, call, write, plan, status } = project(t);
+  const target = 'tests/order.spec.ts', runId = 'audit-warning';
+  const fixture = (setup, body = 'await expect(page.locator("table")).toBeVisible()') =>
+    write(target, `import {test, expect} from '@playwright/test';
+      // test.beforeEach(async () => {});
+      /* test.afterAll(reset) */
+      const examples = ['test.beforeAll(prepare)', 'test.afterEach(cleanup)'];
+      const expression = /test.beforeEach\\(test.afterEach/;
+      unrelated.beforeEach(prepare);
+      test.afterAll();
+      ${setup}
+      test('should show beforeEach and afterEach', async ({page}) => { ${body} });`);
+  fixture('');
+  plan(runId, '审计测试脚本', target);
+  const cli = spawnSync(process.execPath, [path.join(PKG_ROOT, 'bin/wl-skills-test.js'), 'audit', '--target', target,
+    '--run-id', runId], { cwd: root, encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /通过，仍有警告/);
+  const mcp = await createServer({ projectRoot: root }).callTool('wls_test_audit', { target, runId });
+  const compact = mcp.structuredContent;
+  assert.match(mcp.content[0].text, /仍有 2 项警告.*T1.*order.spec.ts/);
+  assert.doesNotMatch(mcp.content[0].text, /--dry-run/);
+  assert.equal(compact.bySeverity.warning, 2);
+  assert.equal(compact.pass, true);
+  assert.ok(compact.topFindings.every(f => f.suggestion && f.severity === 'warning'));
+  const full = await call('audit', { target, runId, detail: 'full' });
+  const hooks = checks => checks.filter(c => /^T[15]:/.test(c.id));
+  const receipt = status(runId).tools.at(-1);
+  assert.equal(receipt.summary.bySeverity.warning, 2);
+  for (const checks of [hooks(full.executedChecks), hooks(receipt.checks)]) {
+    assert.equal(checks.length, 2);
+    for (const c of checks) {
+      assert.equal(c.status, 'passed');
+      assert.match(c.reason, /warning.*不阻断/);
+      assert.equal(c.severity, 'warning');
+      assert.equal(c.findingCount, 1);
+      assert.match(c.suggestion, /test\./);
+      assert.ok(c.evidencePaths[0].endsWith('order.spec.ts'));
+    }
+  }
+  fixture('test.describe("suite", () => { test.beforeAll(prepare); test.afterEach(async () => {}); });');
+  const clean = await call('audit', { target, detail: 'full' });
+  assert.equal(clean.total, 0);
+  for (const c of hooks(clean.executedChecks)) {
+    assert.doesNotMatch(c.reason, /缺少|警告|失败/);
+    assert.equal(c.findingCount, 0);
+    assert.equal(c.severity, undefined);
+  }
+  fixture('test.beforeEach(prepare); test.afterAll(cleanup);', 'await page.goto("/")');
+  const bad = await call('audit', { target, detail: 'full' });
+  assert.equal(bad.pass, false);
+  const t3 = bad.executedChecks.find(c => c.id.startsWith('T3:'));
+  assert.equal(t3.status, 'failed');
+  assert.equal(t3.severity, 'error');
+  assert.equal(t3.findingCount, 1);
+  fixture('test.beforeEach(prepare); test.afterAll(cleanup); const raw = auth.substring(7);');
+  const fatal = await call('audit', { target, runId: 'audit-fatal' });
+  assert.equal(fatal.pass, false);
+  const t23 = status('audit-fatal').tools.at(-1).checks.find(c => c.id.startsWith('T23:'));
+  assert.equal(t23.status, 'failed');
+  assert.equal(t23.severity, 'fatal');
+  assert.equal(t23.findingCount, 1);
+});
+
+test('历史复盘只提醒原任务号，不拼接多次结果，执行器不可绕过复盘限制', async t => {
+  const { root, call, write, plan } = project(t);
+  const input = '我只想知道之前跑过的测试结果，不要重新执行。';
+  const route = () => call('task', { mode: 'route', input });
+  assert.match((await route()).question, /报告路径/);
+  write('test-reports/runs/one/api-result.json', {});
+  assert.deepEqual((await route()).history.candidateRunIds, ['one']);
+  write('test-reports/runs/two/playwright-result.json', {});
+  fs.symlinkSync(root, path.join(root, 'test-reports/runs/alias'), 'dir');
+  const history = await route();
+  assert.match(history.question, /历史任务号/);
+  assert.deepEqual(history.history.candidateRunIds.sort(), ['one', 'two']);
+  assert.deepEqual(history.suggestedTools, []);
+  const { observe } = await import('../lib/observed-execution.js');
+  let starts = 0;
+  for (const [runId, request] of [['review', input], ['perf', '分析压测报告'], ['cases', '为订单接口生成只读回归用例，先别执行。']]) {
+    plan(runId, request);
+    plan(runId, '审计 Playwright 脚本');
+    for (const tool of ['run-api', 'run-playwright', 'run-jmeter']) {
+      await assert.rejects(observe(tool, { root, runId }, [], () => { starts++; }), /复盘|不执行测试/);
+    }
+  }
+  assert.equal(starts, 0);
+});
+
+test('回看结果、重新执行、只生成用例和跨包核对测试覆盖互不冒充', () => {
+  for (const input of ['我只想知道之前跑过的测试结果，不要重新执行。', '上次测试失败原因是什么？只查看报告',
+    '上次测试跑得怎么样？', '只校验已有报告，不要发请求', '看看上次跑的接口测试结果',
+    '上次测试失败，为什么？', '上次的测试报告呢？', '上次 Playwright 报告，帮我看看',
+    'Review the last test results, do not rerun.', 'Show me the previous API test results', 'Review the previous API test runs without executing them']) {
+    const result = routeTask(input);
+    assert.deepEqual(result.selectedSkills, ['test-quality-analyzer'], input);
+    assert.deepEqual(result.requiredChecks, ['review:failure-evidence'], input);
+    assert.deepEqual(result.suggestedTools, []);
+    assert.equal(result.action.executionBlocked, true);
+  }
+  assert.deepEqual(routeTask('Review performance test results only').requiredChecks, ['review:performance-report']);
+  const mismatch = routeTask('上次测试失败原因是什么？只查看报告', { skill: 'smoke-test-executor' });
+  assert.equal(mismatch.status, 'needs-context');
+  assert.deepEqual(mismatch.suggestedTools, []);
+  assert.deepEqual(routeTask('上次测试失败，重新执行接口测试').suggestedTools, ['wls_test_run_api']);
+  assert.deepEqual(routeTask('运行接口回归，查看报告').suggestedTools, ['wls_test_run_api']);
+  assert.deepEqual(routeTask('上次接口测试失败，本次只评审测试用例').selectedSkills, ['test-case-reviewer']);
+  const coverage = routeTask('排查后端幂等性，保存按钮点两次会重复扣库存，再验证测试覆盖');
+  assert.deepEqual(coverage.requiredChecks, ['test-code-audit', 'review:scenario-coverage']);
+  assert.deepEqual(coverage.suggestedTools, ['wls_test_audit']);
+  for (const request of ['Check backend idempotency and verify test coverage', 'Review test coverage', 'Check the existing test coverage']) {
+    assert.deepEqual(routeTask(request).requiredChecks, coverage.requiredChecks, request);
+  }
+  const cases = routeTask('为订单接口生成只读回归用例，先别执行。');
+  assert.deepEqual(cases.selectedSkills, ['test-case-generator']);
+  assert.ok(cases.suggestedTools.every(tool => !tool.includes('_run_')));
+});

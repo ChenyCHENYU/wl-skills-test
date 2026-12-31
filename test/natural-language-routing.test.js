@@ -8,6 +8,9 @@ import { PKG, PKG_ROOT } from '../lib/cli/context.js';
 
 const bin = path.join(PKG_ROOT, 'bin/wl-skills-test.js');
 const cases = [
+  ['测试报告说都通过了，但 tests/stock.spec.js 可能没验库存回显。检查 Playwright 断言有效性，把机器报告保留到 test-reports/audit-result.json。别跑浏览器，不改脚本。', 'matched', ['universal-test-rules'], 'inspect'],
+  ['查看 Playwright 执行报告中的断言错误。', 'matched', ['test-quality-analyzer'], 'inspect'],
+  ['审计 tests/stock.spec.js 的断言有效性，输出机器报告。', 'matched', ['universal-test-rules'], 'inspect'],
   ['编写测试用例', 'matched', ['test-case-generator']],
   ['生成接口测试用例', 'matched', ['test-case-generator']],
   ['编写接口测试用例', 'matched', ['test-case-generator']],
@@ -51,6 +54,10 @@ for (const [task, status, skills, mode] of cases) test(`公开 CLI 与协议识�
       assert.equal(decision.status, status);
       assert.deepEqual(decision.selectedSkills, skills);
       assert.equal(decision.action.businessWritesAuthorized, false);
+      if (task.includes('库存回显')) {
+        assert.deepEqual(decision.suggestedTools, ['wls_test_audit']);
+        assert.equal(decision.action.executionBlocked, true);
+      }
       if (mode) assert.equal(decision.action.mode, mode);
       if (['explain', 'plan'].includes(mode)) assert.equal(decision.action.checksAllowed, false);
       if (skills.includes('universal-test-rules')) assert.deepEqual(decision.requiredChecks, ['test-code-audit']);

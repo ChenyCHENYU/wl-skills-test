@@ -1,12 +1,13 @@
 ---
-inclusion: always
+inclusion: auto
+description: 测试用例、回归、断言审计、压测与失败复盘
 ---
 
 # wl-skills-test 任务入口
 
 本项目使用 `@agile-team/wl-skills-test`（v__WL_SKILLS_TEST_VERSION__），测试领域独立可用。
 
-每次代码或测试任务先运行 `npx @agile-team/wl-skills-test task "<任务>" --json`，仅规划，不执行业务请求。只读取返回的 `skillPaths` 和 `requiredFiles`；13 个技能的权威触发清单是 `.wl-skills-test/routes.v1.json`，覆盖 onboarding/plan/case/exec/quality/perf。
+仅对已接入本包的非移动项目处理测试用例、接口回归、压测、断言审计和失败复盘。咨询时用只读 `route`，实际任务才运行 `node node_modules/@agile-team/wl-skills-test/bin/wl-skills-test.js task "<任务>" --json`，仅规划，不执行业务请求。只读取返回的 `skillPaths` 和 `requiredFiles`；13 个技能的权威触发清单是 `.wl-skills-test/routes.v1.json`，覆盖 onboarding/plan/case/exec/quality/perf。
 
 开工时简短说明 `matched / baseline / ambiguous / gap / not-applicable`、选定技能与约束。歧义先明确工作流；必要技能或规范缺失时报告 gap 和补充建议，不能声称约束就绪。普通代码任务只适用测试基线，不自动执行接口或压测。
 

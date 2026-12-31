@@ -298,3 +298,23 @@ test("T25: ui-contract spec 缺 page.route 被检出", () => {
   const r = auditSnippet("ui-contract.spec.js", content);
   assert.ok(r.findings.some((f) => f.rule === "T25"));
 });
+
+test("Playwright 审计只认真实注册和真实匹配器，允许别名及 Promise 断言", () => {
+  const head = `import { test as spec, expect as check } from "@playwright/test";
+    spec.beforeAll(prepare);
+    spec.afterEach(cleanup);
+    const docs = "test.only('fake', fn); page.waitForTimeout(3000)";
+  `;
+  const good = auditSnippet("alias.spec.ts", head + `
+    spec('should load', async () => { await check(fetchState()).resolves.not.toBeNull() });
+  `);
+  assert.equal(good.total, 0, JSON.stringify(good.findings));
+  const bad = auditSnippet("alias.spec.ts", head + `
+    spec.only('should load', async () => {
+      await page.waitForTimeout(3000);
+      const matcher = check(page.locator('h1'));
+      const fake = "expect(value).toBeTruthy()";
+    });
+  `);
+  assert.deepEqual(bad.findings.map(f => f.rule), ["T3", "T12", "T21"]);
+});
